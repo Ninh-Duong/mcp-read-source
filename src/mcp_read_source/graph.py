@@ -1,6 +1,7 @@
 """Query-time resolution over ai-context facts: entries, call targets, trace trees and outlines."""
 from __future__ import annotations
 
+import difflib
 import os
 import re
 import sqlite3
@@ -35,6 +36,49 @@ class Graph:
 
     # --- entries ------------------------------------------------------------------------------
 
+    # --- services (one per project file) ------------------------------------------------------
+
+    def services(self) -> list[dict[str, Any]]:
+        """Services with the services they depend on (resolved from project references) and who depends on them."""
+        if "services" not in self.ctx.shared:
+            rows = self.ctx.services()
+            by_file = {row["project_file"]: row["name"] for row in rows}
+            services = [{
+                "name": row["name"], "kind": row["kind"], "dir": row["dir"], "target": row["target"],
+                "root_namespace": row["root_namespace"], "packages": row["packages"].splitlines() if row["packages"] else [],
+                "depends_on": sorted(by_file[ref] for ref in row["refs"].splitlines() if ref in by_file),
+            } for row in rows]
+            for service in services:
+                service["depended_on_by"] = sorted(s["name"] for s in services if service["name"] in s["depends_on"])
+            self.ctx.shared["services"] = services
+        return self.ctx.shared["services"]
+
+    def service_of(self, path: str) -> str | None:
+        """The service whose project directory is the longest prefix of `path`. ponytail: two projects in one
+        directory are not told apart (the first by name wins)."""
+        if "service_dirs" not in self.ctx.shared:
+            owners: dict[str, str] = {}
+            for service in self.services():
+                owners.setdefault(service["dir"], service["name"])
+            self.ctx.shared["service_dirs"] = owners
+        owners, parts = self.ctx.shared["service_dirs"], path.split("/")[:-1]
+        return next((owners[d] for end in range(len(parts), -1, -1) if (d := "/".join(parts[:end])) in owners), None)
+
+    def resolve_service(self, name: str) -> str:
+        """A service by name, tolerating case, a fragment or a typo."""
+        folded = {service["name"].casefold(): service["name"] for service in self.services()}
+        wanted = name.strip().casefold()
+        if wanted in folded:
+            return folded[wanted]
+        matches = [full for key, full in folded.items() if wanted in key] \
+            or [folded[key] for key in difflib.get_close_matches(wanted, folded, n=5, cutoff=0.6)]
+        if len(matches) == 1:
+            return matches[0]
+        raise GraphError(f"Several services match: {', '.join(matches)}" if matches
+                         else f"No service matches. Known: {', '.join(list(folded.values())[:20]) or 'none'}")
+
+    # --- entries ------------------------------------------------------------------------------
+
     def entries(self) -> list[dict[str, Any]]:
         if "entries" in self.ctx.shared:
             return self.ctx.shared["entries"]
@@ -53,7 +97,9 @@ class Graph:
                 request = (row["entry_detail"] or "").split(",")[0]
                 name = f"{request} -> {handler}"
                 keys = [request, handler, row["type_name"]]
+            service = self.service_of(path)
             result.append({
+                **({"service": service} if service else {}),
                 "id": f"{path}:{row['start_line']}", "kind": row["entry_kind"], "name": name, "handler": handler,
                 "path": path, "line": row["start_line"], "end_line": row["end_line"],
                 "_keys": [key.casefold() for key in keys if key], "_method": row["id"],
@@ -62,9 +108,11 @@ class Graph:
         self.ctx.shared["entries"] = result
         return result
 
-    def find_entries(self, query: str, kind: str | None = None, limit: int = 20) -> tuple[list[dict[str, Any]], int]:
+    def find_entries(self, query: str, kind: str | None = None, limit: int = 20,
+                     service: str | None = None) -> tuple[list[dict[str, Any]], int]:
         needle = query.strip().casefold()
-        candidates = [entry for entry in self.entries() if not kind or entry["kind"] == kind]
+        candidates = [entry for entry in self.entries()
+                      if (not kind or entry["kind"] == kind) and (not service or entry.get("service") == service)]
         scored = []
         for entry in candidates:
             keys = entry["_keys"]

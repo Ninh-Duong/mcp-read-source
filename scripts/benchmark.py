@@ -71,6 +71,9 @@ def main() -> None:
                     if len(tree) > 1 and (callee := re.search(r"(\S+:\d+)-\d+", tree[1])):
                         timed("callers (first callee of an entry)", lambda: reader.callers("bench", callee[1]), 5)
                         break
+            overview = timed("map (all services)", lambda: reader.map("bench"), 5)
+            if row := re.search(r"^\| ([^|\s]+) \|", overview.split("|---", 1)[-1], re.MULTILINE):
+                timed("map (one service)", lambda: reader.map("bench", row[1]), 5)
             timed("search (symbol)", lambda: reader.search("bench", args.query, mode="symbol"), 5)
             timed("search (text fallback)", lambda: reader.search("bench", args.query, mode="text"), 3)
             database = next(Path(context_dir).glob("*.sqlite.enc"))

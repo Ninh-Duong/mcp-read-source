@@ -53,12 +53,12 @@
 - [x] T030a [US3] Ponytail review diff Phase 5: `callers` tái dùng `_walk`/`resolve`, không viết walker thứ hai; ghi `reviews/phase-5.md`
 
 ## Phase 6: US4 – Bản đồ microservice (P2)
-- [ ] T031 [P] [US4] Fixture 2 `.csproj` (web + lib) và test `map`/`service filter`
-- [ ] T032 [US4] `languages/csharp/csproj.py` (XML an toàn: chặn DTD/entity), walker nhận `.csproj`
-- [ ] T033 [US4] `store.py`: bảng `services/service_refs/service_packages`, gán `files.service_id` theo prefix dài nhất
-- [ ] T034 [US4] Tool `source__map`; `find_entry(service=…)`; thêm `service` vào locate và callers
-- [ ] T035 [US4] Docs `tools.md`, `ai-context.md` (schema); benchmark map
-- [ ] T035a [US4] Ponytail review diff Phase 6: parse csproj bằng `xml.etree` (stdlib), render map bằng format string đơn giản; ghi `reviews/phase-6.md`
+- [x] T031 [P] [US4] Fixture 2 `.csproj` (web + lib) và test `map`/`service filter`
+- [x] T032 [US4] `languages/csharp/csproj.py` (XML an toàn: chặn DTD/entity), walker nhận `.csproj`
+- [x] T033 [US4] `store.py`: một bảng `services` (refs/packages là text nối dòng, thay cho `service_refs`/`service_packages`); file thuộc service có `dir` là prefix dài nhất, tính lúc query nên không có cột `files.service_id`; SCHEMA_VERSION 3
+- [x] T034 [US4] Tool `source__map`; `find_entry(service=…)`; `service` trong locate (callers: không thêm, cây đã có path; hoãn)
+- [x] T035 [US4] Docs `tools.md`, `ai-context.md` (schema); benchmark map
+- [x] T035a [US4] Ponytail review diff Phase 6: parse csproj bằng `xml.etree` (stdlib), render map bằng format string đơn giản; ghi `reviews/phase-6.md`
 
 ## Phase 7: US5 – Khai báo ngôn ngữ và pack mới (P3)
 - [ ] T036 [P] [US5] Test pack giả `.foo` được đăng ký và index; ngôn ngữ lạ thì lỗi; đổi ngôn ngữ thì reset

@@ -31,7 +31,7 @@ except ImportError:
     import fcntl
 
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 DB_SUFFIX = ".sqlite.enc"
 KEY_FILE = ".key"
 PLAINTEXT_PATTERNS = ("*.sqlite", "*.sqlite-wal", "*.sqlite-shm", "*.sqlite-journal")
@@ -46,6 +46,9 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS files(
     id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, size INTEGER, mtime_ns INTEGER,
     sha1 BLOB, lang TEXT, line_count INTEGER);
+CREATE TABLE IF NOT EXISTS services(
+    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, name TEXT, dir TEXT, kind TEXT,
+    root_namespace TEXT, target TEXT, refs TEXT, packages TEXT);
 CREATE TABLE IF NOT EXISTS usings(
     file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE, namespace TEXT);
 CREATE INDEX IF NOT EXISTS usings_file ON usings(file_id);
@@ -83,7 +86,7 @@ CREATE TABLE IF NOT EXISTS registrations(
 CREATE INDEX IF NOT EXISTS registrations_file ON registrations(file_id);
 CREATE INDEX IF NOT EXISTS registrations_service ON registrations(service_type);
 """
-TABLES = ("registrations", "calls", "entries", "methods", "members", "type_bases", "types", "usings", "files", "meta")
+TABLES = ("registrations", "calls", "entries", "methods", "members", "type_bases", "types", "usings", "services", "files", "meta")
 
 
 class ContextError(ValueError):
@@ -137,6 +140,11 @@ class Context:
         return self._memo(("named", name.casefold()),
                           "SELECT id, path FROM files WHERE path=? COLLATE NOCASE OR path LIKE ? ESCAPE '!'",
                           (name, like))
+
+    def services(self) -> list[sqlite3.Row]:
+        """Every project file that declares a service, with its own path."""
+        return self._memo(("services",), "SELECT s.*, f.path AS project_file FROM services s "
+                                         "JOIN files f ON f.id=s.file_id ORDER BY s.name", ())
 
     def file_path(self, file_id: int) -> str:
         rows = self._memo(("file_id", file_id), "SELECT path FROM files WHERE id=?", (file_id,))
@@ -631,12 +639,14 @@ def _insert(connection: sqlite3.Connection, items: list[tuple], facts_list: list
         for table in ("files", "types", "methods")
     }
     rows: dict[str, list[tuple]] = {name: [] for name in
-                                    ("files", "usings", "types", "type_bases", "members", "methods", "calls",
+                                    ("files", "services", "usings", "types", "type_bases", "members", "methods", "calls",
                                      "entries", "registrations")}
     for (relative, _data, digest, size, mtime), facts in zip(items, facts_list):
         file_id = next_ids["files"]
         next_ids["files"] += 1
         rows["files"].append((file_id, relative, size, mtime, digest, facts["lang"], facts["line_count"]))
+        if "service" in facts:
+            rows["services"].append((file_id, *facts["service"]))
         rows["usings"].extend((file_id, namespace) for namespace in facts["usings"])
         rows["registrations"].extend((file_id, *registration) for registration in facts["registrations"])
         for record in facts["types"]:

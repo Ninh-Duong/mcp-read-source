@@ -119,7 +119,7 @@ Consequences:
 - `Context.shared`: per database and `meta.generation`; holds the entry list. Any scan that changes
   data, by any process, writes a new generation and therefore invalidates it.
 
-## Schema (`SCHEMA_VERSION = "2"`)
+## Schema (`SCHEMA_VERSION = "3"`)
 
 All child tables cascade on delete from `files` (directly or through `types`/`methods`).
 
@@ -127,6 +127,7 @@ All child tables cascade on delete from `files` (directly or through `types`/`me
 |---|---|---|
 | `meta` | `key`, `value` | `schema_version`, `parser_version`, `languages` (comma-joined pack names; a different list resets the database), `alias`, `branch`, `head_commit`, `generation`, `complete`, `built_at` |
 | `files` | `id`, `path` (relative posix, unique), `size`, `mtime_ns`, `sha1`, `lang`, `line_count` | `sha1` is the git blob sha (`sha1("blob <size>\0" + content)`); `lang` is `cs`, `proto` or `unparsed` |
+| `services` | `file_id` (the project file), `name`, `dir`, `kind`, `root_namespace`, `target`, `refs`, `packages` | one row per `.csproj` (language pack `csharp`): `name` = `AssemblyName` or the file stem; `kind` = `web`/`worker` (from the SDK), `exe` (OutputType) or `lib`; `refs` = project references as repository-relative `.csproj` paths and `packages` = package names, both newline-joined. A file belongs to the service with the longest `dir` prefix (computed at query time, not stored). Project files that declare a DTD or entities are not parsed. |
 | `usings` | `file_id`, `namespace` | used to prefer visible namespaces when names collide |
 | `types` | `id`, `file_id`, `namespace`, `name`, `kind`, `start_line`, `end_line`, `route` | kinds: `class`, `interface`, `struct`, `record`, `enum`, `proto_service`, `proto_message`, `minimal_api` |
 | `type_bases` | `type_id`, `base_simple`, `base_args` | `IRequestHandler` + `GetQuery,Dto`; `CoreProtoBase` + empty |
