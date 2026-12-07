@@ -134,6 +134,34 @@ class RemoteBranchTest(unittest.TestCase):
         self.assertEqual(reader.locate("shop", trace, env="prod")["env"], "prod")
         self.assertEqual(reader.locate("shop", trace)["frames"][0]["symbol"], "AcbController.Get")
 
+    def test_two_readers_fetching_the_same_branch_at_once_both_answer(self) -> None:
+        import threading
+
+        from mcp_read_source.server import SourceReader
+
+        new = self.push_dev({"src/Api/FreshController.cs": NEW_CONTROLLER})
+        spec = {"path": self.clone, "url": str(self.remote), "environments": {"dev": "release/ss"},
+                "default_env": "dev", "fetch": {"min_interval_seconds": 0}}
+        outcomes: list = []
+
+        def call() -> None:
+            reader = SourceReader({"shop": spec}, context_dir=self.temp / "ai-context")
+            try:
+                outcomes.append(reader.find_entry("shop", "fresh")["commit"])
+            except Exception as exc:  # the test reports it below
+                outcomes.append(exc)
+            finally:
+                reader.store.close()
+
+        threads = [threading.Thread(target=call) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(outcomes), 2)
+        self.assertTrue(all(isinstance(o, str) and o in (self.dev[:12], new[:12]) for o in outcomes), outcomes)
+        self.assertEqual(self.reader().find_entry("shop", "fresh")["commit"], new[:12])
+
     def test_unreachable_remote_answers_from_the_local_ref(self) -> None:
         reader = self.reader()
         reader.index("shop")

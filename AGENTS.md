@@ -13,8 +13,9 @@ Read this file first, then the doc for the area you are changing:
    repository code. Never spawn build tools or other processes against a source root; git metadata and
    objects are read from files only (`gitmeta.py`, `gitobjects.py`). The one exception is
    `remotesync.py`, which may run exactly `git ls-remote` and `git fetch --no-tags --no-write-fetch-head
-   <remote> +refs/heads/<b>:refs/remotes/<remote>/<b>` for branches declared in the project config
-   (fixed argv, no shell, hooks and maintenance off, no prompts, timeout). They write only to
+   --no-recurse-submodules <remote> +refs/heads/<b>:refs/remotes/<remote>/<b>` for branches declared in the
+   project config (fixed argv, no shell, hooks and maintenance off, no prompts, timeout; no lock of our own, git
+   locks the ref). They write only to
    `.git/objects` and `refs/remotes`. Never add checkout, merge, pull, reset or any other git command.
 2. **The only place this MCP writes is its own `ai-context/` directory** (gitignored), and only
    through `store.py`. Everything written there is encrypted (`crypto.py`); never write plaintext

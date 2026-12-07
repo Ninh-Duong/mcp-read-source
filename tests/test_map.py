@@ -94,6 +94,18 @@ class MapTest(unittest.TestCase):
         self.assertIn("No project files are indexed", text)
         self.assertNotIn("service", self.reader.find_entry("shop", "acb")["matches"][0])
 
+    def test_a_project_nested_inside_another_owns_its_own_files(self) -> None:
+        nested = self.root / "src" / "Api" / "Admin" / "Shop.Admin.csproj"
+        nested.parent.mkdir(parents=True)
+        nested.write_text('<Project Sdk="Microsoft.NET.Sdk.Web"></Project>' + chr(10), encoding="utf-8")
+        (nested.parent / "AdminController.cs").write_text(
+            'namespace Shop.Admin;' + chr(10) + '[ApiController]' + chr(10) + 'public class AdminController : ControllerBase' + chr(10)
+            + '{' + chr(10) + '    [HttpGet("admin")]' + chr(10) + '    public IActionResult Index() => Ok();' + chr(10) + '}' + chr(10),
+            encoding="utf-8")
+        by_name = {m["name"]: m.get("service") for m in self.reader.find_entry("shop", "admin")["matches"]}
+        self.assertEqual(set(by_name.values()), {"Shop.Admin"})
+        self.assertEqual(self.reader.find_entry("shop", "acb")["matches"][0]["service"], "Shop.Api")
+
     def test_bad_input(self) -> None:
         from mcp_read_source.server import SourceReadError
 

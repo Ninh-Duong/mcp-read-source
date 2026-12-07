@@ -2,12 +2,12 @@
 
 **Feature**: `001-source-intelligence` | **Branch**: main | **Date**: 2026-12-07
 
-**Format:** `- [ ] Txxx [P] [USn] mô tả + file`. Test được viết trước, ngay trong từng story.
+**Format:** `- [ ] Txxx [P] [USn] mô tả + file` (`[x]` xong, `[~]` xong một phần, phần còn lại ghi ngay trong dòng). Test được viết trước, ngay trong từng story.
 
 ## Phase 1: Setup
 - [x] T001 Init Spec Kit và constitution (gồm Amendment A của rule 1) vào `.specify/memory/constitution.md`. `AGENTS.md` rule 1 được sửa cùng lúc với code fetch (T019), để docs không nói điều code chưa làm
 - [x] T002 [P] Baseline golden `tests/baseline/fixture.txt` (trace, find_entry, outline, search) + `tests/test_baseline.py` để đối chiếu SC-005
-- [ ] T003 [P] Mở rộng `scripts/benchmark.py`: mỗi bước (TTL/fetch, locate, callers, map) được thêm cùng task của tool đó, không thêm trước (tránh code chết)
+- [x] T003 [P] Mở rộng `scripts/benchmark.py`: mỗi bước (TTL/fetch, locate, callers, map) được thêm cùng task của tool đó, không thêm trước (tránh code chết)
 
 ## Phase 2: Foundational (chặn mọi story)
 - [x] T004 Tạo `languages/base.py` (LanguagePack protocol) và `languages/__init__.py` (REGISTRY, get, detect)
@@ -40,7 +40,7 @@
 - [x] T021 [P] [US2] Test map path: path build tới suffix, basename trùng ở 2 service, frame ngoài index (`skipped_frames`, thay cho danh sách tiền tố framework), input > 20 KB
 - [x] T022 [US2] `languages/csharp/stacktrace.py`: parser pure, chuẩn hoá tên frame
 - [x] T023 [US2] `store.py`: query `files_named` (LIKE trên `files.path`, không thêm cột `name` và không đổi schema: 2,2 ms trên 7.108 file); `graph.py`: chọn file khớp theo suffix + namespace
-- [x] T024 [US2] `server.py`: tool `source__locate` (code với dòng `>>`, `service`, `stale`, `framework_frames`)
+- [x] T024 [US2] `server.py`: tool `source__locate` (code với dòng `>>`, `service`, `stale`, `skipped_frames`)
 - [x] T025 [US2] Docs `tools.md`; benchmark locate (SC-003)
 - [x] T025a [US2] Ponytail review diff Phase 4: ít regex nhất có thể, tái dùng `Graph._locate_line` và `SourceReader.read`; ghi `reviews/phase-4.md`
 
@@ -67,10 +67,10 @@
 - [x] T038a [US5] Ponytail review diff Phase 7; ghi `reviews/phase-7.md`
 
 ## Phase 8: Polish
-- [ ] T039 [P] Cập nhật instructions của server (`create_server`) theo workflow mới
-- [ ] T040 [P] Cập nhật README và bảng benchmark trong `development.md`
-- [ ] T041 Chạy `/speckit-analyze` và `/speckit-converge`; kiểm tra `git status --ignored`
-- [ ] T042 Ponytail review toàn bộ feature (mức `ultra`) trên diff tổng: tìm phần trùng lặp giữa các phase và code chết sau refactor; chạy lại test và benchmark lần cuối; ghi `reviews/final.md`
+- [x] T039 [P] Cập nhật instructions của server (`create_server`) theo workflow mới
+- [x] T040 [P] Cập nhật README và bảng benchmark trong `development.md`
+- [x] T041 Chạy `/speckit-analyze` và `/speckit-converge`; kiểm tra `git status --ignored`
+- [x] T042 Ponytail review toàn bộ feature (mức `ultra`) trên diff tổng: tìm phần trùng lặp giữa các phase và code chết sau refactor; chạy lại test và benchmark lần cuối; ghi `reviews/final.md`
 
 **Dependencies:**
 - Phase 2 chặn tất cả các story.
@@ -80,3 +80,11 @@
 - US5 cần T004.
 - Các task có [P] trong cùng một phase chạy song song được, vì khác file.
 - MVP gồm Phase 1–3, có thêm Phase 4 thì càng tốt.
+
+## Phase 9: Convergence
+- [x] T043 CRITICAL (option a: amended to 1.1.1, no lock): make Amendment A and `remotesync.py` agree (constitution + `AGENTS.md` rule 1 vs code): either amend both to drop "one lock per alias" and list the exact argv (`--no-recurse-submodules`, `-c gc.auto=0 maintenance.auto=false core.fsmonitor=false`, `core.hooksPath`) with a version bump, or add a per-alias lock in `remotesync.py`; add a test where two readers fetch the same branch at once per Constitution I (contradicts)
+- [ ] T044 Qualify or fix `source__callers` on hub methods (1,000+ call sites: about 1.6 s cold against "each command ≤ 100 ms"): either reduce the cold cost or limit SC-003 to ordinary methods and state the hub bound in `spec.md`, then re-run the benchmark per SC-003 (partial)
+- [ ] T045 Measure "new remote commit visible within 5 s" against the real remote (`scripts/benchmark.py <root> --branch <branch> --fetch`; needs the user's git credentials) and record the numbers in `docs/development.md` per SC-002 (partial)
+- [x] T046 [P] Add a nested-`.csproj` case to `tests/test_map.py` (a project inside another project's directory: the nearest directory owns the file) per edge case ".csproj lồng thư mục" (partial)
+- [x] T047 [P] Assert that `source__callers` and `source__read_symbol(relations=true)` output contains no absolute root, url or temp path (`tests/test_callers.py`) per FR-011 / SC-006 (partial)
+- [ ] T048 Decide FR-012 (background warm-up and `fetch.mode=background`): implement it only if a real-remote measurement from T045 shows the first call is too slow, otherwise remove FR-012 from `spec.md` and the `background` mention from `research.md` R7 per FR-012 (missing)

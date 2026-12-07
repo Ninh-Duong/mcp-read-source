@@ -93,6 +93,8 @@ reference repository (a .NET monorepo, about 6,900 indexed C#/proto files, 17 MB
 | `ls-remote` when nothing is new | ≤ 1 s (network) | not measured against the real remote |
 | Encrypted database size | — | 15 MB |
 
+Rows dated 2026-12-07/08 were measured on the reference repository after the source-intelligence feature (7,220 files, 112 projects). The machine's load varied between runs (first build 4.0-6.7 s, new-process gate 110-230 ms, text fallback 1.3-2.2 s); compare two builds by running both back to back, as the phase reviews do.
+
 ## Conventions
 
 - Python ≥ 3.11 (`sqlite3.Connection.serialize/deserialize`): no PEP 701 nested same-quote f-strings.

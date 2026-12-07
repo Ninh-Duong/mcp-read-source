@@ -55,6 +55,14 @@ class CallersTest(unittest.TestCase):
         self.assertIn(("CoreProto.GetItem (proto)", "gRPC client"), [(c["symbol"], c["via"]) for c in result["callees"]])
         self.assertNotIn("callers", self.reader.read_symbol("shop", "AcbService.GetAsync"))
 
+    def test_outputs_never_contain_the_repository_location(self) -> None:
+        outputs = [self.reader.callers("shop", "SqlItemRepository.Load"),
+                   self.reader.read_symbol("shop", "AcbService.GetAsync", relations=True)]
+        for output in outputs:
+            text = output if isinstance(output, str) else json.dumps(output)
+            for form in (str(self.root), self.root.as_posix(), str(self.temp)):
+                self.assertNotIn(form, text)
+
     def test_locate_names_the_entries_an_error_affects(self) -> None:
         result = self.reader.locate("shop", "at Shop.Core.SqlItemRepository.Load(Int32 id) in /app/src/Core/CoreProtoService.cs:line 12")
         self.assertEqual(result["affected_entries"], ["CoreProto.GetItem", "GET /api/Acb/{id}"])

@@ -34,7 +34,7 @@ app khác.
 **Acceptance:**
 1. Frame async `<Get>d__5.MoveNext()` → map về `Type.Get`.
 2. Basename trùng ở 2 service → chọn file có suffix path khớp dài nhất.
-3. Frame framework (`System.*`, `Microsoft.*`…) → gom thành `(+N framework frames)`.
+3. Frame không có trong index của branch (framework, thư viện, repo khác) → không in code, chỉ đếm trong `skipped_frames`.
 4. Kết hợp với US1: `env="prod"` → đọc code của `release/eagers`.
 
 ### US3 – Quan hệ gọi hàm hai chiều (P2)
@@ -113,10 +113,11 @@ tool có thể outline được file đó.
 - Service
 - File
 - Type
-- Method (entry_kind)
+- Method
+- Entry (http | mediatr | grpc)
 - Call
 - Registration
-- StackFrame
+- Frame (symbol, path, line)
 
 ## Assumptions
 - Bản build lên production được tạo từ đúng branch đã khai báo cho môi trường đó.

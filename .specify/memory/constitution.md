@@ -8,10 +8,14 @@ process against a source root. Git metadata is read from files only (`gitmeta.py
 
 **Amendment A (in effect since feature 001 US1, see Complexity Tracking in `specs/001-source-intelligence/plan.md`):**
 the only permitted processes are `git ls-remote` and
-`git fetch --no-tags --no-write-fetch-head <remote> +refs/heads/<b>:refs/remotes/<remote>/<b>` for branches declared
-in the project config. Fixed argv (no shell), `core.hooksPath` pointing at an empty directory,
-`GIT_TERMINAL_PROMPT=0`, a timeout, one lock per alias. These two commands write only to `.git/objects` and
+`git fetch --no-tags --no-write-fetch-head --no-recurse-submodules <remote> +refs/heads/<b>:refs/remotes/<remote>/<b>`
+for branches declared in the project config. Fixed argv (no shell), `core.hooksPath` pointing at an empty directory,
+`gc.auto=0`, `maintenance.auto=false`, `core.fsmonitor=false`, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, a
+timeout, and the working directory outside the repository. These two commands write only to `.git/objects` and
 `refs/remotes`. Checkout, merge, pull, reset and running repository code stay forbidden.
+*Amended in 1.1.1:* the "one lock per alias" requirement was dropped. Git locks the ref it updates; a second process
+that loses the race reports `unreachable` and the call answers from the local ref, so a lock of our own would add
+state without adding safety (covered by `tests/test_remote.py`, two readers fetching at once).
 
 ### II. Encrypted ai-context is the only store
 The only place this MCP writes is its own `ai-context/` directory (gitignored), only through `store.py`, and
@@ -65,4 +69,4 @@ This constitution supersedes other practices. `AGENTS.md` mirrors it for agents 
 change as any amendment. Amendments need a documented reason (Complexity Tracking) and a version bump. Every plan
 runs a Constitution Check; deviations must be justified.
 
-**Version**: 1.1.0 | **Ratified**: 2026-12-07 | **Last Amended**: 2026-12-07
+**Version**: 1.1.1 | **Ratified**: 2026-12-07 | **Last Amended**: 2026-12-08

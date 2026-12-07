@@ -38,17 +38,17 @@
 ```
 src/mcp_read_source/
 ├─ languages/                  ★ plugin
-│  ├─ __init__.py              REGISTRY, get(), detect()
+│  ├─ __init__.py              REGISTRY, select(), pack_for_path()
 │  ├─ base.py                  LanguagePack protocol
 │  ├─ proto.py                 (chuyển từ indexer.py)
 │  └─ csharp/{__init__,parser,csproj,resolve,stacktrace}.py
-├─ remotesync.py               ★ TTL, ls-remote, fetch (lock, timeout, hooks off)
+├─ remotesync.py               ★ TTL, ls-remote, fetch (timeout, hooks off; không lock, git tự khoá ref)
 ├─ gitobjects.py               ★ đọc ref, tree, blob, pack idx v2, delta (pure Python, read-only)
 ├─ gitmeta.py                  + remote url, refs/remotes
 ├─ indexer.py                  → dispatcher theo pack
 ├─ graph.py                    → lõi chung + callers
 ├─ store.py                    schema v2, nguồn git tree, scan theo blob sha
-├─ server.py                   config v2, env/branch, 3 tool mới, warm-up
+├─ server.py                   config v2, env/branch, 3 tool mới (locate, callers, map)
 └─ paths.py                    walker nhận .csproj
 specs/001-source-intelligence/  ★ tài liệu Spec Kit
 ```
