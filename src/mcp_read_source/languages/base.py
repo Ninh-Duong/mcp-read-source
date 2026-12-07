@@ -45,11 +45,27 @@ class Resolver(Protocol):
     def rpc_implementations(self, rpc: sqlite3.Row) -> list[Target]: ...
 
 
+class NullResolver:
+    """For a pack that only parses: files are indexed, outlined, searched and read, but no call edges are found."""
+
+    def __init__(self, context: Context) -> None:
+        pass
+
+    def resolve(self, caller: sqlite3.Row, call: sqlite3.Row) -> list[Target]:
+        return []
+
+    def callers(self, method: sqlite3.Row) -> list[Caller]:
+        return []
+
+    def rpc_implementations(self, rpc: sqlite3.Row) -> list[Target]:
+        return []
+
+
 @dataclass(frozen=True)
 class LanguagePack:
     name: str
     suffixes: tuple[str, ...]          # file extensions the pack indexes
     langs: tuple[str, ...]             # values the pack stores in `files.lang`
     parse: Callable[[str, bytes], dict[str, Any]]
-    resolver: Callable[[Context], Resolver]
+    resolver: Callable[[Context], Resolver] = NullResolver
     frames: Callable[[str], list[Frame]] | None = None   # reads stack traces / log lines (source__locate)

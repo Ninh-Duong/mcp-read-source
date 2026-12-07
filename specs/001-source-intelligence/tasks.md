@@ -61,10 +61,10 @@
 - [x] T035a [US4] Ponytail review diff Phase 6: parse csproj bằng `xml.etree` (stdlib), render map bằng format string đơn giản; ghi `reviews/phase-6.md`
 
 ## Phase 7: US5 – Khai báo ngôn ngữ và pack mới (P3)
-- [ ] T036 [P] [US5] Test pack giả `.foo` được đăng ký và index; ngôn ngữ lạ thì lỗi; đổi ngôn ngữ thì reset
-- [ ] T037 [US5] Tự detect ngôn ngữ (hiện mặc định là mọi pack đã đăng ký; `check_connection` đã trả `languages`); thêm `environments` ở Phase 3
-- [ ] T038 [US5] `docs/development.md`: mục "Adding a language pack" (protocol, versioning, test bắt buộc, quy tắc pure)
-- [ ] T038a [US5] Ponytail review diff Phase 7; ghi `reviews/phase-7.md`
+- [x] T036 [P] [US5] Test pack giả `.foo` được đăng ký và index; ngôn ngữ lạ thì lỗi; đổi ngôn ngữ thì reset (làm từ Phase 2; thêm test pack chỉ có `parse`)
+- [x] T037 [US5] Không làm tự detect (YAGNI: chỉ có một pack; khi không khai báo `languages` thì dùng mọi pack đã đăng ký, `check_connection` trả `languages` và `environments`). Thay vào đó: `LanguagePack.resolver` mặc định `NullResolver`, pack chỉ có `parse` đã chạy được mọi tool
+- [x] T038 [US5] `docs/development.md`: mục "Adding a language pack" (protocol, versioning, test bắt buộc, quy tắc pure)
+- [x] T038a [US5] Ponytail review diff Phase 7; ghi `reviews/phase-7.md`
 
 ## Phase 8: Polish
 - [ ] T039 [P] Cập nhật instructions của server (`create_server`) theo workflow mới

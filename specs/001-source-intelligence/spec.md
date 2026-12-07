@@ -58,7 +58,7 @@ service phụ thuộc.
 2. `find_entry` có thêm bộ lọc `service`.
 
 ### US5 – Khai báo ngôn ngữ và viết language pack mới (P3)
-Developer khai báo `languages` cho từng project, hoặc để MCP tự detect. Contributor thêm một ngôn ngữ mới bằng
+Developer khai báo `languages` cho từng project, hoặc bỏ trống để dùng mọi pack đã đăng ký (tự detect bị hoãn: chỉ có một pack). Contributor thêm một ngôn ngữ mới bằng
 cách tạo một pack, không sửa phần lõi.
 **Independent test:** đăng ký một pack giả trong test, có `suffixes=(".foo",)`. File `.foo` phải được index, và
 tool có thể outline được file đó.

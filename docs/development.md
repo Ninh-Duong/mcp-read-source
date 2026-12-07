@@ -25,6 +25,39 @@ to authenticate without prompting (credential helper or ssh agent). `fetch.mode`
 config of a registered repository is trusted like your own: a hostile `.git/config` could run commands during
 `git fetch` (for example through `core.sshCommand`), so register only repositories you trust.
 
+## Adding a language pack
+
+A pack lets the tools understand another language without touching the core. The smallest useful pack is a
+`parse` function; everything else is optional. `languages/csharp/` is the complete example and
+`tests/test_languages.py` (a fake `.foo` pack) is the smallest.
+
+1. **Create `languages/<name>/`** with a `PACK = LanguagePack(name, suffixes, langs, parse, resolver?, frames?)`
+   (`languages/base.py`) and list it in `REGISTRY` in `languages/__init__.py`. `suffixes` are the extensions to
+   index; `langs` are the values stored in `files.lang`. Projects pick packs with `"languages": [...]` in their
+   config (a name nobody registered is an error that lists the available ones); without it every registered pack runs.
+2. **`parse(relative_path, bytes) -> facts`** describes only what that one file declares, never other files:
+   `{lang, line_count, usings: [namespace], registrations: [(line, kind, service_type, impl_type, route)],
+   types: [{name, namespace, kind, start, end, route, bases: [(simple, args)], members: [(name, type_name,
+   type_args)], methods: [{name, kind, params, required, variadic, extension, override, signature, start, end,
+   http, route, calls: [(line, receiver, receiver_type, name, argc, arg0_type)], entries: [(kind, detail)]}]}]}`.
+   Entry points are `entries` rows (`http`, `mediatr`, `grpc`); a project file may add `service`
+   (`(name, dir, kind, root_namespace, target, refs, packages)`, see `csharp/csproj.py`). A parser that raises is
+   recorded as an unparsed file; it never stops the scan.
+3. **Pure.** No I/O, no processes, no global state besides a parser object, and the function must be picklable:
+   large batches run in worker processes. Treat the bytes as untrusted data (refuse hostile XML, bound recursion).
+4. **`resolver(context)`** (optional) answers questions that need other files, at query time: `resolve(caller, call)`
+   returns the methods a call may reach, `callers(method)` the reverse, `rpc_implementations(rpc)` the server side of
+   an rpc. Without one (`NullResolver`) files are still indexed, outlined, searched and read, but trace trees and
+   caller lists are empty. Reuse `resolve` inside `callers` so both directions agree; SQL stays in `store.py`.
+5. **`frames(text) -> [Frame]`** (optional) turns a stack trace or log line into `Frame(symbol, path, line)` for
+   `source__locate`; mapping the frames onto the repository is language-neutral (`graph.py`).
+6. **Version.** Bump `indexer.PARSER_VERSION` when the facts a parser extracts change, `store.SCHEMA_VERSION` when
+   tables change; either resets existing indexes. Adding or removing a pack from a project's list resets that
+   project's index on its own.
+7. **Tests that must exist:** a fixture file per construct the parser claims to understand; `source__outline` and
+   `source__find_entry` (or `trace`) on it; a hostile or truncated input; an unknown-language config. Then run the
+   unit tests and the benchmark, and update `docs/tools.md` if a tool now behaves differently for the language.
+
 ## Benchmark
 
 Run after any change to `indexer.py`, `store.py`, `graph.py`, `paths.py`, `sources.py`, `gitobjects.py`,

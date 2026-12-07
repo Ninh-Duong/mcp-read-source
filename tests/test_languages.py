@@ -31,7 +31,7 @@ class LanguagePackTest(unittest.TestCase):
         self.root = self.temp / "repo"
         write_repo(self.root)
         (self.root / "src" / "widget.foo").write_text("widget", encoding="utf-8")
-        foo = LanguagePack("foo", (".foo",), ("foo",), parse_foo, lambda context: None)
+        foo = LanguagePack("foo", (".foo",), ("foo",), parse_foo)
         patcher = patch.dict(languages.REGISTRY, {"foo": foo})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -69,6 +69,14 @@ class LanguagePackTest(unittest.TestCase):
         self.readers[0].store.close()
         back = self.reader(["csharp"])
         self.assertEqual(back.index("shop")["files_seen"], 8)
+
+    def test_a_parse_only_pack_still_answers_every_tool_without_call_edges(self) -> None:
+        reader = self.reader(["foo"])
+        self.assertIn("Widget.Run  src/widget.foo:1-1", reader.trace("shop", "Widget.Run"))
+        self.assertNotIn("└─", reader.trace("shop", "Widget.Run"))
+        self.assertIn("affected entries: none", reader.callers("shop", "Widget.Run"))
+        self.assertEqual(reader.read_symbol("shop", "Widget.Run", relations=True)["callers"], [])
+        self.assertEqual(reader.map("shop").splitlines()[1], "services: 0 | entries: http 0, grpc 0, mediatr 0")
 
     def test_check_connection_reports_languages_without_paths(self) -> None:
         result = self.reader(["csharp"]).check_connection()
