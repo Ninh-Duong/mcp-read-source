@@ -21,6 +21,14 @@ class Target:
     via: str = ""
 
 
+@dataclass(frozen=True)
+class Frame:
+    """One location named by an error text: a qualified symbol and/or a build-time path and line."""
+    symbol: str | None
+    path: str | None
+    line: int | None
+
+
 class Resolver(Protocol):
     def resolve(self, caller: sqlite3.Row, call: sqlite3.Row) -> list[Target]: ...
 
@@ -34,3 +42,4 @@ class LanguagePack:
     langs: tuple[str, ...]             # values the pack stores in `files.lang`
     parse: Callable[[str, bytes], dict[str, Any]]
     resolver: Callable[[Context], Resolver]
+    frames: Callable[[str], list[Frame]] | None = None   # reads stack traces / log lines (source__locate)

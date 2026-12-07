@@ -128,6 +128,12 @@ class RemoteBranchTest(unittest.TestCase):
         self.assertNotIn("env", info)
         self.assertEqual(reader.search("shop", "Hotfix", mode="symbol", branch="hotfix/x")["total"], 1)
 
+    def test_locate_reads_the_requested_environment(self) -> None:
+        reader = self.reader()
+        trace = "at Shop.Api.AcbController.Get() in /app/src/Api/AcbController.cs:line 15"
+        self.assertEqual(reader.locate("shop", trace, env="prod")["env"], "prod")
+        self.assertEqual(reader.locate("shop", trace)["frames"][0]["symbol"], "AcbController.Get")
+
     def test_unreachable_remote_answers_from_the_local_ref(self) -> None:
         reader = self.reader()
         reader.index("shop")

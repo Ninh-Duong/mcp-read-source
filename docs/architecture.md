@@ -12,9 +12,9 @@ methods it needs.
 | `server.py` | MCP tool schemas, argument validation, path safety, text search, file reads. `SourceReader` is the facade every tool calls. |
 | `store.py` | The ai-context store. The **only** module that reads or writes `ai-context/`. Owns the gate (`ContextStore.ensure`), the schema, incremental scans, all SQL, the in-memory databases and the per-database file locks. |
 | `crypto.py` | Encryption at rest: DPAPI-wrapped key, AES-256-GCM sealing of database images. Imported only by `store.py`. |
-| `languages/` | One pack per language (`base.LanguagePack`, registered in `languages/__init__.py`): `parse` turns one file into facts (C#: tree-sitter; `.proto`: regex), `resolver` resolves calls at query time (C#: MediatR, DI, gRPC, base classes, extension methods). Parsers are pure and safe in worker processes. |
+| `languages/` | One pack per language (`base.LanguagePack`, registered in `languages/__init__.py`): `parse` turns one file into facts (C#: tree-sitter; `.proto`: regex), `resolver` resolves calls at query time (C#: MediatR, DI, gRPC, base classes, extension methods), `frames` reads stack traces and log lines into `Frame(symbol, path, line)` (C#: `stacktrace.py`). Parsers are pure and safe in worker processes. |
 | `indexer.py` | Dispatches a file to the pack that owns its extension. |
-| `graph.py` | Language-neutral query logic over facts: entry points, trace trees, outlines, symbol lookup; call resolution is delegated to the owning pack's resolver. No SQL. |
+| `graph.py` | Language-neutral query logic over facts: entry points, trace trees, outlines, symbol lookup, mapping error-text frames onto indexed files (`locate_frame`); call resolution is delegated to the owning pack's resolver. No SQL. |
 | `gitmeta.py` | Reads the checked-out branch and commit from `.git` files (HEAD, refs, packed-refs, worktrees). Never runs git. |
 | `gitobjects.py` | Reads git objects from files: loose objects, pack index v2, OFS/REF deltas, trees. Read-only, never runs git. |
 | `remotesync.py` | The only module that runs a process: `git ls-remote` and a single-branch `git fetch`, behind a TTL. Also validates branch names and finds the remote by url. |

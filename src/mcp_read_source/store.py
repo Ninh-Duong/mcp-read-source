@@ -131,6 +131,13 @@ class Context:
         rows = self._memo(("file", path), "SELECT * FROM files WHERE path=?", (path,))
         return rows[0] if rows else None
 
+    def files_named(self, name: str) -> list[sqlite3.Row]:
+        """Indexed files whose basename is `name` (case-insensitive)."""
+        like = "%/" + name.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        return self._memo(("named", name.casefold()),
+                          "SELECT id, path FROM files WHERE path=? COLLATE NOCASE OR path LIKE ? ESCAPE '!'",
+                          (name, like))
+
     def file_path(self, file_id: int) -> str:
         rows = self._memo(("file_id", file_id), "SELECT path FROM files WHERE id=?", (file_id,))
         return rows[0]["path"] if rows else "?"

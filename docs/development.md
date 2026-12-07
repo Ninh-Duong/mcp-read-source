@@ -54,6 +54,7 @@ reference repository (a .NET monorepo, about 6,900 indexed C#/proto files, 17 MB
 | First build from git objects (`--branch`, 7,318 files) | ≤ 15 s | 4.2 s (2026-12-07) |
 | Gate, remote branch, TTL hit or fetch off | ≤ 5 ms | 1.4 ms (2026-12-07) |
 | Forced rescan from git objects | ≤ 1 s | 0.05 s (2026-12-07) |
+| `locate`, stack trace with a build path | ≤ 100 ms | 2.2 ms (2026-12-07) |
 | `ls-remote` when nothing is new | ≤ 1 s (network) | not measured against the real remote |
 | Encrypted database size | — | 15 MB |
 

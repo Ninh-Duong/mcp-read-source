@@ -20,6 +20,7 @@ tree. Results then carry `env` (when chosen by environment) and `remote` (`up to
 
 ## Recommended agent workflow
 
+0. An error text or stack trace from the logs? `source__locate(project, text, env="prod")` goes straight to the method and its code.
 1. `source__find_entry(project, "customer search")` → pick an entry `id` (`path:line`).
 2. `source__trace(project, id)` → the whole flow with `file:start-end` per node.
 3. `source__read_symbol(project, "path:line")` on the nodes you actually need.
@@ -36,6 +37,7 @@ tree. Results then carry `env` (when chosen by environment) and `remote` (`up to
 | `source__trace` | `project`, `entry`, `max_depth?` (default unlimited, hard cap 400), `include_external?` | Plain text: a header (branch, commit, cache state, node and call counts, legend) and the tree. `entry` accepts an entry id, `path:line`, a route, `Controller.Action`, `Service.Rpc` or `Type.Method`. Output is capped at 3000 lines (`TRUNCATED` in the header). |
 | `source__outline` | `project`, `path` | Plain text: the path (plus `stale` when the file changed since the indexed commit), then each type and its methods with signatures and `Lstart-end`. |
 | `source__read_symbol` | `project`, `symbol`, `start_line?` | `symbol`, `kind`, `path`, `start_line`, `end_line`, `signature`, `content`, `read_from`, `read_to`, `stale`, and `next_start_line` when the symbol is longer than 200 lines. `symbol` accepts `path:line`, `Type.Method` or `Type`. |
+| `source__locate` | `project`, `text` (≤ 20,000 characters), `max_frames?` (1–10, default 5) | From an error text to the code that raised it. `text` may be a .NET stack trace, OpenTelemetry attributes (`code.filepath` + `code.lineno`), `File.cs:100`, `File.cs line 100` or `Namespace.Type.Method`. Returns the usual header, `origin` (`path:line in Type.Method`), `frames[]` (`path`, `symbol`, `kind`, `start_line`, `end_line`, `line` when the text gave one, `content`, `stale`), `omitted_frames` (located beyond `max_frames`) and `skipped_frames` (not in this branch: framework, libraries, other repositories). `content` is the whole method (at most 200 lines, centred on `line`), numbered, with the error line marked `>>`. Build-time paths (`/app/src/...`, `C:\agent\...`) are matched to repository paths by their longest common trailing segments; a file that declares the frame's type breaks ties. Compiler-generated names (`<Get>d__5.MoveNext`, `<>c__DisplayClass`, lambdas) are mapped back to the method. Errors: `No application frame in input`. |
 | `source__search` | `project`, `query`, `glob?`, `limit?` (1–100, default 50), `mode?` | `mode=auto` (default): identifier-like queries are looked up in ai-context symbols (types, methods, routes); if nothing matches, falls back to a text scan. `mode=symbol`: ai-context only. `mode=text`: case-insensitive substring scan of up to 20000 files. Result has `source` (`ai-context`, `disk` or `git`), `matches`, `total`, `truncated`. |
 | `source__read` | `project`, `path`, `start_line?`, `max_lines?` (1–200) | `path`, `start_line`, `end_line`, `total_lines`, `content`. |
 
@@ -68,7 +70,7 @@ AcbController.Get  src/Api/AcbController.cs:12-18
 
 Errors are returned with `isError` and a short message that never contains absolute paths, e.g.
 `Unknown project alias`, `File is not indexed`, `Several methods match: A.B @ src/a.cs:10; …`, `Unknown environment`, `branch is not a valid branch name`,
-`Branch not found on remote`, `Branch is not fetched and the remote was not reached`,
+`No application frame in input`, `Branch not found on remote`, `Branch is not fetched and the remote was not reached`,
 `The configured url matches no remote of the repository`, `Remote branches need a git repository`,
 `path must remain inside the registered project`. Unexpected failures return
 `Source read failed (<ExceptionType>)`.

@@ -62,6 +62,9 @@ def main() -> None:
                 entry = found["matches"][0]["id"]
                 timed("trace", lambda: reader.trace("bench", entry), 5)
                 timed("read_symbol", lambda: reader.read_symbol("bench", entry), 5)
+                path, line = entry.rsplit(":", 1)
+                trace = f"at Some.Type.Method() in /build/agent/{path}:line {line}\n   at System.Foo.Bar()"
+                timed("locate (stack trace, build path)", lambda: reader.locate("bench", trace), 5)
             timed("search (symbol)", lambda: reader.search("bench", args.query, mode="symbol"), 5)
             timed("search (text fallback)", lambda: reader.search("bench", args.query, mode="text"), 3)
             database = next(Path(context_dir).glob("*.sqlite.enc"))

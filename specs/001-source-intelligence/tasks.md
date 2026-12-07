@@ -36,13 +36,13 @@
 **Checkpoint:** US1 dùng độc lập được; benchmark đạt SC-001 và SC-002; ponytail review xong.
 
 ## Phase 4: US2 – Từ lỗi tới method (P1)
-- [ ] T020 [P] [US2] Test parse: stack trace, OTel fields, `File.cs:100`, `File.cs line 100`, `Ns.Class.Method`, async MoveNext, lambda (`tests/test_locate.py`)
-- [ ] T021 [P] [US2] Test map path: path build tới suffix, basename trùng ở 2 service, gom frame framework, input > 20 KB
-- [ ] T022 [US2] `languages/csharp/stacktrace.py`: parser pure, chuẩn hoá tên frame
-- [ ] T023 [US2] `store.py`: query `files_by_name`; `graph.py`: chọn file khớp theo suffix + namespace
-- [ ] T024 [US2] `server.py`: tool `source__locate` (code với dòng `>>`, `service`, `stale`, `framework_frames`)
-- [ ] T025 [US2] Docs `tools.md`; benchmark locate (SC-003)
-- [ ] T025a [US2] Ponytail review diff Phase 4: ít regex nhất có thể, tái dùng `Graph._locate_line` và `SourceReader.read`; ghi `reviews/phase-4.md`
+- [x] T020 [P] [US2] Test parse: stack trace, OTel fields, `File.cs:100`, `File.cs line 100`, `Ns.Class.Method`, async MoveNext, lambda (`tests/test_locate.py`)
+- [x] T021 [P] [US2] Test map path: path build tới suffix, basename trùng ở 2 service, frame ngoài index (`skipped_frames`, thay cho danh sách tiền tố framework), input > 20 KB
+- [x] T022 [US2] `languages/csharp/stacktrace.py`: parser pure, chuẩn hoá tên frame
+- [x] T023 [US2] `store.py`: query `files_named` (LIKE trên `files.path`, không thêm cột `name` và không đổi schema: 2,2 ms trên 7.108 file); `graph.py`: chọn file khớp theo suffix + namespace
+- [x] T024 [US2] `server.py`: tool `source__locate` (code với dòng `>>`, `service`, `stale`, `framework_frames`)
+- [x] T025 [US2] Docs `tools.md`; benchmark locate (SC-003)
+- [x] T025a [US2] Ponytail review diff Phase 4: ít regex nhất có thể, tái dùng `Graph._locate_line` và `SourceReader.read`; ghi `reviews/phase-4.md`
 
 ## Phase 5: US3 – Quan hệ hai chiều (P2)
 - [ ] T026 [P] [US3] Test callers: DI, gRPC client→server, MediatR Send→Handle, đệ quy, `affected entries` (`tests/test_index.py`)

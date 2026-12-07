@@ -1,13 +1,14 @@
 """Query-time resolution over ai-context facts: entries, call targets, trace trees and outlines."""
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 from difflib import SequenceMatcher
 from typing import Any
 
 from mcp_read_source import languages
-from mcp_read_source.languages.base import Resolver, Target
+from mcp_read_source.languages.base import Frame, Resolver, Target
 from mcp_read_source.store import Context
 
 
@@ -110,6 +111,36 @@ class Graph:
         if entries:
             raise GraphError(_candidates("Several entries match; pass one id", entries))
         raise GraphError("No indexed symbol or entry matches")
+
+    def locate_frame(self, frame: Frame) -> dict[str, Any] | None:
+        """Map one frame of an error text onto the indexed repository; None when this branch does not contain it."""
+        parts = (frame.symbol or "").split(".")
+        if frame.path and frame.line and (path := self._indexed_path(frame.path, parts[:-1])):
+            try:
+                return self._locate_line(path, frame.line)
+            except GraphError:
+                pass
+        if len(parts) < 2:
+            return None
+        rows = self.ctx.methods_named(parts[-2], parts[-1])
+        namespace = ".".join(parts[:-2])
+        rows = [row for row in rows if self.ctx.type_by_id(row["type_id"])["namespace"] == namespace] or rows
+        return self._method_symbol(rows[0]) if rows else None
+
+    def _indexed_path(self, build_path: str, owner: list[str]) -> str | None:
+        """The indexed file a build-time path points at: the longest common path suffix wins, then a file that
+        declares the owner type (`Namespace.Type`, as parts) in that namespace. ponytail: files that still tie are
+        not told apart."""
+        type_name, namespace = (owner[-1], ".".join(owner[:-1])) if owner else (None, "")
+        wanted = build_path.replace("\\", "/").casefold().split("/")
+
+        def score(row: sqlite3.Row) -> tuple[int, bool, bool]:
+            common = len(os.path.commonprefix([row["path"].casefold().split("/")[::-1], wanted[::-1]]))
+            declared = [t for t in self.ctx.types_in_file(row["id"]) if t["name"] == type_name]
+            return common, any(t["namespace"] == namespace for t in declared), bool(declared)
+
+        files = self.ctx.files_named(wanted[-1])
+        return max(files, key=score)["path"] if files else None
 
     def _entry_method(self, public_entry: dict[str, Any]) -> int:
         return next(e["_method"] for e in self.entries() if e["id"] == public_entry["id"])
