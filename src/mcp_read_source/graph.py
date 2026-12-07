@@ -14,6 +14,10 @@ from mcp_read_source.store import Context
 
 MAX_TRACE_LINES = 3000
 MAX_TRACE_DEPTH = 400
+DEFAULT_CALLERS_DEPTH = 8
+MAX_CALLERS_LINES = 400
+MAX_AFFECTED_NODES = 500
+MAX_RELATIONS = 30
 LOCATION_RE = re.compile(r"^(?P<path>[^:]+):(?P<line>\d+)$")
 
 
@@ -197,20 +201,21 @@ class Graph:
     def location(self, method: sqlite3.Row) -> str:
         return f"{self.ctx.file_path(method['file_id'])}:{method['start_line']}-{method['end_line']}"
 
-    def trace(self, method_id: int, *, max_depth: int | None = None,
-              include_external: bool = False) -> tuple[list[str], dict[str, Any]]:
+    def trace(self, method_id: int, *, max_depth: int | None = None, include_external: bool = False,
+              reverse: bool = False) -> tuple[list[str], dict[str, Any]]:
+        """The call tree below a method, or with `reverse` the tree of who calls it (entries are tagged `← name`)."""
         root = self.ctx.method(method_id)
-        lines = [f"{self.label(root)}  {self.location(root)}"]
+        lines = [f"{self.label(root)}  {self.location(root)}{self._entry_tag(root, reverse)}"]
         stats = {"nodes": 1, "external_calls": 0, "ambiguous_calls": 0, "truncated": False}
         expanded: set[int] = set()
         limit = MAX_TRACE_DEPTH if max_depth is None else min(max_depth, MAX_TRACE_DEPTH)
-        self._walk(root, "", 0, {root["id"]}, expanded, lines, stats, limit, include_external)
+        self._walk(root, "", 0, {root["id"]}, expanded, lines, stats, limit, include_external, reverse)
         return lines, stats
 
     def _walk(self, method: sqlite3.Row, prefix: str, depth: int, stack: set[int], expanded: set[int],
-              lines: list[str], stats: dict, limit: int, include_external: bool) -> None:
+              lines: list[str], stats: dict, limit: int, include_external: bool, reverse: bool) -> None:
         expanded.add(method["id"])
-        children, externals = self.children(method)
+        children, externals = self.callers_of(method) if reverse else self.children(method)
         stats["external_calls"] += len(externals)
         rows: list[tuple[str, Target | None, bool]] = []
         for call_lines, target, ambiguous in children:
@@ -221,7 +226,7 @@ class Graph:
         elif externals:
             rows.append(("", None, False))
         for index, (call_lines, target, ambiguous) in enumerate(rows):
-            if len(lines) >= MAX_TRACE_LINES:
+            if len(lines) >= (MAX_CALLERS_LINES if reverse else MAX_TRACE_LINES):
                 stats["truncated"] = True
                 return
             last = index == len(rows) - 1
@@ -241,6 +246,7 @@ class Graph:
                 text += f"  [{target.via}]"
             if ambiguous:
                 text += "  ? ambiguous"
+            text += self._entry_tag(child, reverse)
             stats["nodes"] += 1
             if child["id"] in stack:
                 lines.append(f"{text}  ⟲ recursive")
@@ -251,7 +257,55 @@ class Graph:
             else:
                 lines.append(text)
                 self._walk(child, prefix + ("   " if last else "│  "), depth + 1, stack | {child["id"]},
-                           expanded, lines, stats, limit, include_external)
+                           expanded, lines, stats, limit, include_external, reverse)
+
+    def callers_of(self, method: sqlite3.Row) -> tuple[list[tuple[str, Target, bool]], list[sqlite3.Row]]:
+        """Callers in the shape of `children`, so one walker serves both directions. Memoised per index generation."""
+        key = ("callers", method["id"])
+        if key not in self.ctx.shared:
+            rows = sorted(self._resolver(method).callers(method),
+                          key=lambda c: (self.ctx.file_path(c.method["file_id"]), c.method["start_line"]))
+            self.ctx.shared[key] = [(",".join(f"L{n}" for n in c.lines), Target(c.method, c.via), False) for c in rows]
+        return self.ctx.shared[key], []
+
+    def affected_entries(self, method_id: int) -> tuple[list[str], bool]:
+        """Entry points (routes, rpcs, requests) that reach a method through any chain of callers, and whether the
+        search stopped early (after MAX_AFFECTED_NODES methods)."""
+        names = self._entry_names()
+        queue, seen = [method_id], {method_id}
+        for current in queue:
+            if len(seen) >= MAX_AFFECTED_NODES:
+                break
+            for _, target, _ in self.callers_of(self.ctx.method(current))[0]:
+                if target.method["id"] not in seen:
+                    seen.add(target.method["id"])
+                    queue.append(target.method["id"])
+        return sorted({name for method in queue for name in names.get(method, ())}), len(seen) >= MAX_AFFECTED_NODES
+
+    def relations(self, method_id: int) -> dict[str, Any]:
+        """Callers and callees one level deep, for `read_symbol(relations=true)`."""
+        method = self.ctx.method(method_id)
+
+        def describe(rows: list[tuple[str, Target, bool]]) -> list[dict[str, Any]]:
+            return [{"symbol": self.label(t.method), "at": self.location(t.method), "via": t.via, "lines": lines}
+                    for lines, t, _ in rows[:MAX_RELATIONS]]
+
+        callees, _ = self.children(method)
+        callers, _ = self.callers_of(method)
+        return {"callers": describe(callers), "callees": describe(callees),
+                "relations_truncated": max(len(callers), len(callees)) > MAX_RELATIONS}
+
+    def _entry_names(self) -> dict[int, list[str]]:
+        if "entry_names" not in self.ctx.shared:
+            names: dict[int, list[str]] = {}
+            for entry in self.entries():
+                names.setdefault(entry["_method"], []).append(entry["name"])
+            self.ctx.shared["entry_names"] = names
+        return self.ctx.shared["entry_names"]
+
+    def _entry_tag(self, method: sqlite3.Row, reverse: bool) -> str:
+        names = self._entry_names().get(method["id"]) if reverse else None
+        return f"  ← {', '.join(names)}" if names else ""
 
     def children(self, method: sqlite3.Row) -> tuple[list[tuple[str, Target, bool]], list[sqlite3.Row]]:
         if method["kind"] == "rpc":

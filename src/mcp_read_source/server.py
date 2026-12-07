@@ -14,7 +14,7 @@ from mcp.server.stdio import stdio_server
 from mcp.types import CallToolRequestParams, CallToolResult, ListToolsResult, PaginatedRequestParams, TextContent, Tool
 
 from mcp_read_source import languages
-from mcp_read_source.graph import Graph, GraphError
+from mcp_read_source.graph import DEFAULT_CALLERS_DEPTH, Graph, GraphError
 from mcp_read_source.paths import MAX_FILE_BYTES, SKIP_DIRS, is_generated, is_skipped_path
 from mcp_read_source.remotesync import FETCH_MODES, BranchRef, RemoteConfig, valid_branch
 from mcp_read_source.sources import GitTree
@@ -114,11 +114,9 @@ class SourceReader:
         if "_method" not in symbol:
             raise SourceReadError("entry must resolve to a method, not a type")
         lines, stats = graph.trace(symbol["_method"], max_depth=max_depth, include_external=include_external)
-        header = self._header(context)
         external = "listed" if include_external else "hidden"
         return "\n".join([
-            f"project: {header['project']} | branch: {header['branch']} | commit: {header['commit']} | "
-            f"ai-context: {header['ai_context']}" + "".join(f" | {key}: {header[key]}" for key in ("env", "remote") if key in header),
+            self._status_line(context),
             f"entry: {symbol['symbol']} | nodes: {stats['nodes']} | external calls: {stats['external_calls']} "
             f"({external}) | ambiguous calls: {stats['ambiguous_calls']}"
             + (" | TRUNCATED" if stats["truncated"] else ""),
@@ -149,8 +147,10 @@ class SourceReader:
             raise SourceReadError("No application frame in input")
         frames = [self._frame(context, project, symbol, line) for symbol, line in found[:max_frames]]
         first = frames[0]
+        origin = found[0][0].get("_method")
+        affected, partial = graph.affected_entries(origin) if origin else ([], False)
         return {**self._header(context), "origin": f"{first['path']}:{first.get('line', first['start_line'])} in {first['symbol']}",
-                "frames": frames, "omitted_frames": len(found) - len(frames), "skipped_frames": skipped}
+                "affected_entries": affected, **({"affected_entries_partial": True} if partial else {}), "frames": frames, "omitted_frames": len(found) - len(frames), "skipped_frames": skipped}
 
     def _frame(self, context: Context, project: str, symbol: dict[str, Any], line: int | None) -> dict[str, Any]:
         """One located method with its code (at most 200 lines, centred on `line`); the error line is marked `>>`."""
@@ -165,6 +165,32 @@ class SourceReader:
             **({"line": line} if line else {}), "content": "\n".join(code),
             "stale": self._is_stale(context, self._root(project), symbol["path"])}
 
+    def callers(self, project: str, symbol: str, *, max_depth: int | None = None,
+                env: str | None = None, branch: str | None = None) -> str:
+        """Who calls a method, and which entry points (routes, rpcs, requests) that makes affected."""
+        if not isinstance(symbol, str) or not symbol.strip() or len(symbol) > 500:
+            raise SourceReadError("symbol must be non-empty and at most 500 characters")
+        if max_depth is not None and (not isinstance(max_depth, int) or isinstance(max_depth, bool) or max_depth < 1):
+            raise SourceReadError("max_depth must be a positive integer")
+        context = self._context(project, env=env, branch=branch)
+        graph = Graph(context)
+        found = graph.locate(symbol)
+        if "_method" not in found:
+            raise SourceReadError("symbol must resolve to a method, not a type")
+        lines, stats = graph.trace(found["_method"], max_depth=max_depth or DEFAULT_CALLERS_DEPTH, reverse=True)
+        affected, partial = graph.affected_entries(found["_method"])
+        return "\n".join([
+            self._status_line(context),
+            f"symbol: {found['symbol']} | nodes: {stats['nodes']} | ambiguous calls: {stats['ambiguous_calls']}"
+            + (" | TRUNCATED" if stats["truncated"] else ""),
+            "affected entries: " + ("; ".join(affected) if affected else "none (no entry point reaches this method)")
+            + (" | PARTIAL: search stopped early" if partial else ""),
+            "legend: Lnn = call line in the caller | [via] how the call was resolved | ← entry point | ↺ shown above | "
+            "⟲ recursive | read a node with source__read_symbol('path:line')",
+            "",
+            *lines,
+        ])
+
     def outline(self, project: str, path: str, env: str | None = None, branch: str | None = None) -> str:
         relative = _safe_relative(path)
         context = self._context(project, env=env, branch=branch)
@@ -173,12 +199,17 @@ class SourceReader:
         header = f"{relative}" + (" | stale: file changed since the indexed commit" if stale else "")
         return "\n".join([header, *lines])
 
-    def read_symbol(self, project: str, symbol: str, *, start_line: int | None = None,
+    def read_symbol(self, project: str, symbol: str, *, start_line: int | None = None, relations: bool = False,
                     env: str | None = None, branch: str | None = None) -> dict[str, Any]:
         if not isinstance(symbol, str) or not symbol.strip() or len(symbol) > 500:
             raise SourceReadError("symbol must be non-empty and at most 500 characters")
+        if not isinstance(relations, bool):
+            raise SourceReadError("relations must be a boolean")
         context = self._context(project, env=env, branch=branch)
-        found = Graph(context).locate(symbol)
+        graph = Graph(context)
+        found = graph.locate(symbol)
+        if relations and "_method" not in found:
+            raise SourceReadError("relations need a method, not a type")
         begin = found["start_line"] if start_line is None else start_line
         if not isinstance(begin, int) or isinstance(begin, bool) or not found["start_line"] <= begin <= found["end_line"]:
             raise SourceReadError("start_line must be inside the symbol range")
@@ -189,6 +220,8 @@ class SourceReader:
                       stale=self._is_stale(context, self._root(project), found["path"]))
         if excerpt["end_line"] < found["end_line"]:
             result["next_start_line"] = excerpt["end_line"] + 1
+        if relations:
+            result.update(graph.relations(found["_method"]))
         return result
 
     def search(self, project: str, query: str, *, glob: str | None = None, limit: int = 50,
@@ -289,6 +322,12 @@ class SourceReader:
         if name not in config.environments:
             raise SourceReadError("Unknown environment")
         return BranchRef(config.environments[name], config, name)
+
+    def _status_line(self, context: Context) -> str:
+        header = self._header(context)
+        return (f"project: {header['project']} | branch: {header['branch']} | commit: {header['commit']} | "
+                f"ai-context: {header['ai_context']}"
+                + "".join(f" | {key}: {header[key]}" for key in ("env", "remote") if key in header))
 
     @staticmethod
     def _header(context: Context) -> dict[str, Any]:
@@ -523,7 +562,15 @@ TOOLS = [
     _tool(
         "source__read_symbol",
         "Read exactly one method or type ('path:line', 'Type.Method' or 'Type'), at most 200 lines per call.",
-        {"project": PROJECT, "symbol": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1}},
+        {"project": PROJECT, "symbol": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1},
+         "relations": {"type": "boolean", "description": "Also return its direct callers and callees."}},
+        ["project", "symbol"],
+    ),
+    _tool(
+        "source__callers",
+        "Who calls a method ('path:line', 'Type.Method'), up the call chain across DI, gRPC and MediatR, and which "
+        "entry points (routes, rpcs, requests) are affected by a change to it.",
+        {"project": PROJECT, "symbol": {"type": "string"}, "max_depth": {"type": "integer", "minimum": 1}},
         ["project", "symbol"],
     ),
     _tool(
@@ -580,7 +627,12 @@ def create_server(reader: SourceReader) -> Server:
                 result = reader.outline(arguments.get("project"), arguments.get("path"), **ref)
             elif params.name == "source__read_symbol":
                 result = reader.read_symbol(
-                    arguments.get("project"), arguments.get("symbol"), start_line=arguments.get("start_line"), **ref,
+                    arguments.get("project"), arguments.get("symbol"), start_line=arguments.get("start_line"),
+                    relations=arguments.get("relations", False), **ref,
+                )
+            elif params.name == "source__callers":
+                result = reader.callers(
+                    arguments.get("project"), arguments.get("symbol"), max_depth=arguments.get("max_depth"), **ref,
                 )
             elif params.name == "source__locate":
                 result = reader.locate(

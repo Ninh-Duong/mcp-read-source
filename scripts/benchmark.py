@@ -11,6 +11,7 @@ are printed, never the repository path.
 from __future__ import annotations
 
 import argparse
+import re
 import statistics
 import tempfile
 import time
@@ -65,6 +66,11 @@ def main() -> None:
                 path, line = entry.rsplit(":", 1)
                 trace = f"at Some.Type.Method() in /build/agent/{path}:line {line}\n   at System.Foo.Bar()"
                 timed("locate (stack trace, build path)", lambda: reader.locate("bench", trace), 5)
+                for match in reader.find_entry("bench", args.query, limit=20)["matches"]:
+                    tree = reader.trace("bench", match["id"]).split("\n\n", 1)[1].splitlines()
+                    if len(tree) > 1 and (callee := re.search(r"(\S+:\d+)-\d+", tree[1])):
+                        timed("callers (first callee of an entry)", lambda: reader.callers("bench", callee[1]), 5)
+                        break
             timed("search (symbol)", lambda: reader.search("bench", args.query, mode="symbol"), 5)
             timed("search (text fallback)", lambda: reader.search("bench", args.query, mode="text"), 3)
             database = next(Path(context_dir).glob("*.sqlite.enc"))

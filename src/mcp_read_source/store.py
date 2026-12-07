@@ -191,6 +191,14 @@ class Context:
     def calls(self, method_id: int) -> list[sqlite3.Row]:
         return self._memo(("calls", method_id), "SELECT * FROM calls WHERE method_id=? ORDER BY line", (method_id,))
 
+    def calls_named(self, names: tuple[str, ...], arg0: str | None = None) -> list[sqlite3.Row]:
+        """Every recorded call to one of `names` (optionally with a first argument of type `arg0`)."""
+        sql = f"SELECT * FROM calls WHERE name IN ({','.join('?' * len(names))})" + (" AND arg0_type=?" if arg0 else "")
+        return self._memo(("calls_named", names, arg0), sql, (*names, *((arg0,) if arg0 else ())))
+
+    def entries_of(self, method_id: int) -> list[sqlite3.Row]:
+        return self._memo(("entries_of", method_id), "SELECT kind, detail FROM entries WHERE method_id=?", (method_id,))
+
     def extension_methods(self, name: str) -> list[sqlite3.Row]:
         return self._memo(("ext", name), "SELECT * FROM methods WHERE name=? AND extension=1", (name,))
 

@@ -10,7 +10,7 @@
 | `source__read_symbol` | ★`relations?: bool` | Thêm ★`callers[]`, `callees[]`: `{symbol, at, via}` |
 | ★`source__map` | `project`, `service?` | Text Markdown (bản đồ toàn repo hoặc một service) |
 | ★`source__callers` | `project`, `symbol`, `max_depth?` | Text: header `affected entries` + cây ngược |
-| ★`source__locate` | `project`, `text` (≤ 20 KB), `max_frames?` (≤ 10, mặc định 5) | JSON: `origin`, `frames[]` (`path`, `line`, `symbol`, `start_line`, `end_line`, `service`, `content`, `stale`), `affected_entries[]`, `omitted_frames`, `skipped_frames` (frames not in the branch's index: framework, libraries, other repositories; replaces `framework_frames`) |
+| ★`source__locate` | `project`, `text` (≤ 20 KB), `max_frames?` (≤ 10, mặc định 5) | JSON: `origin`, `frames[]` (`path`, `line`, `symbol`, `start_line`, `end_line`, `service`, `content`, `stale`), `affected_entries[]`, `affected_entries_partial?`, `omitted_frames`, `skipped_frames` (frames not in the branch's index: framework, libraries, other repositories; replaces `framework_frames`) |
 
 Lỗi mới, an toàn để trả cho agent:
 - `Unknown environment`

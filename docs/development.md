@@ -55,6 +55,7 @@ reference repository (a .NET monorepo, about 6,900 indexed C#/proto files, 17 MB
 | Gate, remote branch, TTL hit or fetch off | ≤ 5 ms | 1.4 ms (2026-12-07) |
 | Forced rescan from git objects | ≤ 1 s | 0.05 s (2026-12-07) |
 | `locate`, stack trace with a build path | ≤ 100 ms | 2.2 ms (2026-12-07) |
+| `callers`, typical method (reverse tree, affected entries) | ≤ 100 ms | 6.6 ms (2026-12-08). Hub methods with 1,000+ call sites: about 0.1 s when warm, up to 1.6 s cold; output is capped (400 lines, 500 methods) |
 | `ls-remote` when nothing is new | ≤ 1 s (network) | not measured against the real remote |
 | Encrypted database size | — | 15 MB |
 

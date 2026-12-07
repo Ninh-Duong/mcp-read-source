@@ -45,12 +45,12 @@
 - [x] T025a [US2] Ponytail review diff Phase 4: ít regex nhất có thể, tái dùng `Graph._locate_line` và `SourceReader.read`; ghi `reviews/phase-4.md`
 
 ## Phase 5: US3 – Quan hệ hai chiều (P2)
-- [ ] T026 [P] [US3] Test callers: DI, gRPC client→server, MediatR Send→Handle, đệ quy, `affected entries` (`tests/test_index.py`)
-- [ ] T027 [US3] `store.py`: `calls_named`, `calls_mediator`; `graph.py`: `callers()` có memo theo generation
-- [ ] T028 [US3] Tool `source__callers`; cờ `relations` cho `read_symbol`
-- [ ] T029 [US3] Bổ sung `affected_entries` vào `source__locate`
-- [ ] T030 [US3] Docs `tools.md`, `architecture.md`; benchmark callers
-- [ ] T030a [US3] Ponytail review diff Phase 5: `callers` tái dùng `_walk`/`resolve`, không viết walker thứ hai; ghi `reviews/phase-5.md`
+- [x] T026 [P] [US3] Test callers: DI, gRPC client→server, MediatR Send→Handle, đệ quy, `affected entries` (`tests/test_index.py`)
+- [x] T027 [US3] `store.py`: `calls_named(names, arg0?)` và `entries_of` (không thêm index `calls_name`, không đổi schema: đo thấy chưa cần); `graph.py`: `callers_of()` có memo theo generation; `Resolver.callers` trong pack C#
+- [x] T028 [US3] Tool `source__callers`; cờ `relations` cho `read_symbol`
+- [x] T029 [US3] Bổ sung `affected_entries` vào `source__locate`
+- [x] T030 [US3] Docs `tools.md`, `architecture.md`; benchmark callers
+- [x] T030a [US3] Ponytail review diff Phase 5: `callers` tái dùng `_walk`/`resolve`, không viết walker thứ hai; ghi `reviews/phase-5.md`
 
 ## Phase 6: US4 – Bản đồ microservice (P2)
 - [ ] T031 [P] [US4] Fixture 2 `.csproj` (web + lib) và test `map`/`service filter`

@@ -29,8 +29,18 @@ class Frame:
     line: int | None
 
 
+@dataclass(frozen=True)
+class Caller:
+    """A method that reaches the queried one; `lines` are its call lines (none for an implicit edge, e.g. a gRPC server)."""
+    method: sqlite3.Row
+    lines: tuple[int, ...]
+    via: str = ""
+
+
 class Resolver(Protocol):
     def resolve(self, caller: sqlite3.Row, call: sqlite3.Row) -> list[Target]: ...
+
+    def callers(self, method: sqlite3.Row) -> list[Caller]: ...
 
     def rpc_implementations(self, rpc: sqlite3.Row) -> list[Target]: ...
 

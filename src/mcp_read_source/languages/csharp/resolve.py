@@ -5,7 +5,7 @@ import re
 import sqlite3
 from typing import TYPE_CHECKING
 
-from mcp_read_source.languages.base import Target
+from mcp_read_source.languages.base import Caller, Target
 
 if TYPE_CHECKING:
     from mcp_read_source.store import Context
@@ -29,6 +29,41 @@ class Resolver:
             for method in self.ctx.methods_of(derived["id"], rpc["name"]):
                 targets.append(Target(method, "gRPC server"))
         return _prefer_non_test(self.ctx, targets)
+
+    # --- callers (the reverse of resolve) -------------------------------------------------------
+
+    def callers(self, method: sqlite3.Row) -> list[Caller]:
+        """Methods that reach `method`: calls that resolve to it (DI, MediatR, gRPC client, ...) and, for a gRPC server
+        implementation, the proto rpc it serves."""
+        found: dict[int, tuple[sqlite3.Row, set[int], str]] = {}
+        for call in self._call_sites(method):
+            if call["name"] == method["name"] and method["kind"] != "rpc" and not _accepts(method, call["argc"]):
+                continue  # cheap prefilter: the argument count rules most same-named calls out before resolving
+            caller = self.ctx.method(call["method_id"])
+            for target in self.resolve(caller, call):
+                if target.method["id"] == method["id"]:
+                    found.setdefault(caller["id"], (caller, set(), target.via))[1].add(call["line"])
+        for rpc in self._rpcs_served_by(method):
+            found.setdefault(rpc["id"], (rpc, set(), "gRPC server"))
+        return [Caller(caller, tuple(sorted(lines)), via) for caller, lines, via in found.values()]
+
+    def _call_sites(self, method: sqlite3.Row) -> list[sqlite3.Row]:
+        """Calls that may target `method`: same name (a client call adds `Async`), or the mediator calls that send its request."""
+        names = (method["name"], method["name"] + "Async") if method["kind"] == "rpc" else (method["name"],)
+        sites = self.ctx.calls_named(names)
+        for entry in self.ctx.entries_of(method["id"]):
+            if entry["kind"] == "mediatr" and entry["detail"]:
+                sites = sites + self.ctx.calls_named(tuple(MEDIATOR_CALLS), entry["detail"].split(",")[0])
+        return sites
+
+    def _rpcs_served_by(self, method: sqlite3.Row) -> list[sqlite3.Row]:
+        rpcs = []
+        for owner in self._family(self.ctx.type_by_id(method["type_id"])):
+            for base in self.ctx.bases(owner["id"]):
+                if base["base_simple"].endswith("Base"):
+                    rpcs.extend(rpc for rpc in self.ctx.proto_rpc(base["base_simple"][:-4], method["name"])
+                                if any(t.method["id"] == method["id"] for t in self.rpc_implementations(rpc)))
+        return rpcs
 
     # --- resolution ---------------------------------------------------------------------------
 
