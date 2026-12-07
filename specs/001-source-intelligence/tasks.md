@@ -46,7 +46,7 @@
 
 ## Phase 5: US3 – Quan hệ hai chiều (P2)
 - [x] T026 [P] [US3] Test callers: DI, gRPC client→server, MediatR Send→Handle, đệ quy, `affected entries` (`tests/test_index.py`)
-- [x] T027 [US3] `store.py`: `calls_named(names, arg0?)` và `entries_of` (không thêm index `calls_name`, không đổi schema: đo thấy chưa cần); `graph.py`: `callers_of()` có memo theo generation; `Resolver.callers` trong pack C#
+- [x] T027 [US3] `store.py`: `calls_named(names, arg0?)` và `entries_of` (index `calls_name` thêm ở T044 sau khi đo hub methods); `graph.py`: `callers_of()` có memo theo generation; `Resolver.callers` trong pack C#
 - [x] T028 [US3] Tool `source__callers`; cờ `relations` cho `read_symbol`
 - [x] T029 [US3] Bổ sung `affected_entries` vào `source__locate`
 - [x] T030 [US3] Docs `tools.md`, `architecture.md`; benchmark callers
@@ -83,7 +83,7 @@
 
 ## Phase 9: Convergence
 - [x] T043 CRITICAL (option a: amended to 1.1.1, no lock): make Amendment A and `remotesync.py` agree (constitution + `AGENTS.md` rule 1 vs code): either amend both to drop "one lock per alias" and list the exact argv (`--no-recurse-submodules`, `-c gc.auto=0 maintenance.auto=false core.fsmonitor=false`, `core.hooksPath`) with a version bump, or add a per-alias lock in `remotesync.py`; add a test where two readers fetch the same branch at once per Constitution I (contradicts)
-- [ ] T044 Qualify or fix `source__callers` on hub methods (1,000+ call sites: about 1.6 s cold against "each command ≤ 100 ms"): either reduce the cold cost or limit SC-003 to ordinary methods and state the hub bound in `spec.md`, then re-run the benchmark per SC-003 (partial)
+- [x] T044 Qualify or fix `source__callers` on hub methods (1,000+ call sites: about 1.6 s cold against "each command ≤ 100 ms"): fixed the cold cost with a `calls(name)` index plus per-generation memos of `_find_in_lineage`, `_family` and the test-path check; the 40 highest fan-in names now take 40 to 170 ms cold (was up to 500 ms), ordinary methods 3 ms; `spec.md` SC-003 states the hub bound (partial)
 - [ ] T045 Measure "new remote commit visible within 5 s" against the real remote (`scripts/benchmark.py <root> --branch <branch> --fetch`; needs the user's git credentials) and record the numbers in `docs/development.md` per SC-002 (partial)
 - [x] T046 [P] Add a nested-`.csproj` case to `tests/test_map.py` (a project inside another project's directory: the nearest directory owns the file) per edge case ".csproj lồng thư mục" (partial)
 - [x] T047 [P] Assert that `source__callers` and `source__read_symbol(relations=true)` output contains no absolute root, url or temp path (`tests/test_callers.py`) per FR-011 / SC-006 (partial)

@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS calls(
     method_id INTEGER NOT NULL REFERENCES methods(id) ON DELETE CASCADE, line INTEGER,
     receiver TEXT, receiver_type TEXT, name TEXT, argc INTEGER, arg0_type TEXT);
 CREATE INDEX IF NOT EXISTS calls_method ON calls(method_id);
+CREATE INDEX IF NOT EXISTS calls_name ON calls(name);
 CREATE TABLE IF NOT EXISTS entries(
     method_id INTEGER NOT NULL REFERENCES methods(id) ON DELETE CASCADE, kind TEXT, detail TEXT);
 CREATE INDEX IF NOT EXISTS entries_method ON entries(method_id);

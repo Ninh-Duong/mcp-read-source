@@ -29,7 +29,7 @@ Facts của một `.csproj` (language pack `csharp`, `xml.etree`, DTD/entity b�
 | `services` | file_id (PK), name, dir, kind, root_namespace, target, refs, packages | một dòng cho mỗi `.csproj`; file thuộc service có `dir` là prefix dài nhất (tính lúc query, không lưu) |
 | `usings`, `types`, `type_bases`, `members`, `registrations` | như schema v1 | |
 | `entries` | method_id, kind, detail | `http`, `mediatr` (`detail` = generic args của handler), `grpc` (`detail` = service; xác nhận proto lúc query). Một method có thể có nhiều entry |
-| `methods`, `calls` | như v1 | không có index `calls_name`: tra "lời gọi cùng tên" đo được vài ms |
+| `methods`, `calls` | như v1 | thêm index `calls_name(name)` (Phase 9, T044): `callers` quét `calls` theo tên cho từng method của cây ngược; không đổi schema version vì `CREATE INDEX IF NOT EXISTS` chạy mỗi lần mở |
 
 **Quy tắc:**
 - Không lưu nội dung code, không lưu edge; edge được resolve lúc query (xuôi: `resolve`, ngược: `callers`).

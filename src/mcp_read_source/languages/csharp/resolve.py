@@ -175,19 +175,29 @@ class Resolver:
         return None
 
     def _find_in_lineage(self, lineage: list[sqlite3.Row], name: str, argc: int) -> list[sqlite3.Row]:
-        fallback: list[sqlite3.Row] = []
-        for type_row in lineage:
-            found = [m for m in self.ctx.methods_of(type_row["id"], name) if m["kind"] in CALLABLE_KINDS]
-            matched = [m for m in found if _accepts(m, argc)]
-            if matched:
-                return matched
-            if found and not fallback:
-                fallback = found
-        return fallback
+        key = ("find", tuple(t["id"] for t in lineage), name, argc)  # hub methods resolve the same lineage per call site
+        cache = self.ctx._cache
+        if key not in cache:
+            fallback: list[sqlite3.Row] = []
+            for type_row in lineage:
+                found = [m for m in self.ctx.methods_of(type_row["id"], name) if m["kind"] in CALLABLE_KINDS]
+                matched = [m for m in found if _accepts(m, argc)]
+                if matched:
+                    fallback = matched
+                    break
+                if found and not fallback:
+                    fallback = found
+            cache[key] = fallback
+        return cache[key]
 
     def _family(self, type_row: sqlite3.Row) -> list[sqlite3.Row]:
-        return [t for t in self.ctx.types_named(type_row["name"])
-                if t["namespace"] == type_row["namespace"] and t["kind"] == type_row["kind"]] or [type_row]
+        """The partial declarations of one type."""
+        key = ("family", type_row["id"])
+        cache = self.ctx._cache
+        if key not in cache:
+            cache[key] = [t for t in self.ctx.types_named(type_row["name"])
+                          if t["namespace"] == type_row["namespace"] and t["kind"] == type_row["kind"]] or [type_row]
+        return cache[key]
 
     def _lineage(self, type_row: sqlite3.Row) -> list[sqlite3.Row]:
         key = ("lineage", type_row["id"])
@@ -242,5 +252,12 @@ def _accepts(method: sqlite3.Row, argc: int) -> bool:
 
 
 def _prefer_non_test(context: Context, targets: list[Target]) -> list[Target]:
-    production = [t for t in targets if not TEST_PATH_RE.search(context.file_path(t.method["file_id"]))]
+    production = [t for t in targets if not _is_test_file(context, t.method["file_id"])]
     return production or targets
+
+
+def _is_test_file(context: Context, file_id: int) -> bool:
+    key = ("is_test", file_id)
+    if key not in context._cache:
+        context._cache[key] = bool(TEST_PATH_RE.search(context.file_path(file_id)))
+    return context._cache[key]

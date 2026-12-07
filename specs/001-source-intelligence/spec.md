@@ -100,7 +100,7 @@ tool có thể outline được file đó.
 - **SC-001:** Gọi lặp lại trong TTL: gate ≤ 5 ms.
 - **SC-002:** Commit mới trên remote xuất hiện trong kết quả ≤ 5 s ở lần gọi kế tiếp, tính cả fetch và
   index incremental.
-- **SC-003:** `locate`, `callers`, `map` mỗi lệnh ≤ 100 ms trên repo tham chiếu (~6.900 file) khi index đã nóng.
+- **SC-003:** `locate`, `callers`, `map` mỗi lệnh ≤ 100 ms trên repo tham chiếu (~6.900 file) khi index đã nóng. Ngoại lệ có chặn trên: `callers` ở method hub (hàng trăm đến hàng nghìn lời gọi cùng tên) lần đầu mất ≤ ~200 ms, các lần sau được memo (~1 ms).
 - **SC-004:** Từ stack trace tới method kèm code: **1** lần gọi tool, thay vì search rồi read nhiều lần.
 - **SC-005:** Refactor language pack giữ nguyên output: `trace` và `find_entry` trên fixture khác 0 dòng.
 - **SC-006:** 100% test an toàn đều pass, tức không có path tuyệt đối hay URL trong output.

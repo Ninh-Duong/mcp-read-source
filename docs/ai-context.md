@@ -133,7 +133,7 @@ All child tables cascade on delete from `files` (directly or through `types`/`me
 | `type_bases` | `type_id`, `base_simple`, `base_args` | `IRequestHandler` + `GetQuery,Dto`; `CoreProtoBase` + empty |
 | `members` | `type_id`, `name`, `type_name`, `type_args` | fields, properties, constructor and primary-constructor parameters |
 | `methods` | `id`, `type_id`, `file_id`, `name`, `kind`, `params`, `required`, `variadic`, `extension`, `override`, `signature`, `start_line`, `end_line`, `http_method`, `route` | kinds: `method`, `constructor`, `property` (bodied only), `rpc`, `minimal_api` |
-| `calls` | `method_id`, `line`, `receiver`, `receiver_type`, `name`, `argc`, `arg0_type` | raw, unresolved calls; `receiver_type` is filled when the receiver is a typed local or parameter; `arg0_type` is the type of the first argument when known |
+| `calls` | `method_id`, `line`, `receiver`, `receiver_type`, `name`, `argc`, `arg0_type` (indexed by `method_id` and by `name`, which `source__callers` uses to find call sites) | raw, unresolved calls; `receiver_type` is filled when the receiver is a typed local or parameter; `arg0_type` is the type of the first argument when known |
 | `entries` | `method_id`, `kind`, `detail` | entry points declared by the language pack: `http`; `mediatr` (`detail` = `Request,Response` generic args of the handler base); `grpc` (`detail` = service name, a candidate until a proto service declares that rpc) |
 | `registrations` | `file_id`, `line`, `kind`, `service_type`, `impl_type`, `route` | `scoped`/`transient`/`singleton`/`grpc_client`/`map_get`… |
 

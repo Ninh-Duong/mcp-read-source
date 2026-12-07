@@ -89,9 +89,9 @@ reference repository (a .NET monorepo, about 6,900 indexed C#/proto files, 17 MB
 | Forced rescan from git objects | ≤ 1 s | 0.05 s (2026-12-07) |
 | `locate`, stack trace with a build path | ≤ 100 ms | 2.2 ms (2026-12-07) |
 | `map`, all services / one service | ≤ 100 ms | 0.9 ms / 0.6 ms (2026-12-08) |
-| `callers`, typical method (reverse tree, affected entries) | ≤ 100 ms | 6.6 ms (2026-12-08). Hub methods with 1,000+ call sites: about 0.1 s when warm, up to 1.6 s cold; output is capped (400 lines, 500 methods) |
+| `callers`, typical method (reverse tree, affected entries) | ≤ 100 ms | 3.4 ms (2026-12-08). Hub methods (the 40 highest fan-in names, 150 to 2,100 same-named call sites), cold: 40 to 170 ms; repeat calls are memoised (~0.5 ms); output is capped (400 lines, 500 methods) |
 | `ls-remote` when nothing is new | ≤ 1 s (network) | not measured against the real remote |
-| Encrypted database size | — | 15 MB |
+| Encrypted database size | — | 17 MB |
 
 Rows dated 2026-12-07/08 were measured on the reference repository after the source-intelligence feature (7,220 files, 112 projects). The machine's load varied between runs (first build 4.0-6.7 s, new-process gate 110-230 ms, text fallback 1.3-2.2 s); compare two builds by running both back to back, as the phase reviews do.
 
