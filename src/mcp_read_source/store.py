@@ -17,9 +17,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from mcp_read_source import crypto, indexer
-from mcp_read_source.gitmeta import HeadInfo, read_head
-from mcp_read_source.paths import iter_index_files
+from mcp_read_source import crypto, indexer, languages
+from mcp_read_source.gitmeta import HeadInfo, locate_git_dirs, read_head, read_ref
+from mcp_read_source.gitobjects import GitObjectError, GitObjects, blob_sha
+from mcp_read_source.languages.base import LanguagePack
+from mcp_read_source.remotesync import BranchRef, RemoteError, RemoteSync, remote_name
+from mcp_read_source.sources import GitTree, WorkTree
 
 try:
     import msvcrt
@@ -28,7 +31,7 @@ except ImportError:
     import fcntl
 
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 DB_SUFFIX = ".sqlite.enc"
 KEY_FILE = ".key"
 PLAINTEXT_PATTERNS = ("*.sqlite", "*.sqlite-wal", "*.sqlite-shm", "*.sqlite-journal")
@@ -37,7 +40,6 @@ REPLACE_TIMEOUT_SECONDS = 10
 STALE_TEMP_SECONDS = 600
 PARALLEL_THRESHOLD = 300
 PARALLEL_BATCH = 150
-HANDLER_BASES = ("IRequestHandler", "INotificationHandler", "IStreamRequestHandler")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -71,13 +73,17 @@ CREATE TABLE IF NOT EXISTS calls(
     method_id INTEGER NOT NULL REFERENCES methods(id) ON DELETE CASCADE, line INTEGER,
     receiver TEXT, receiver_type TEXT, name TEXT, argc INTEGER, arg0_type TEXT);
 CREATE INDEX IF NOT EXISTS calls_method ON calls(method_id);
+CREATE TABLE IF NOT EXISTS entries(
+    method_id INTEGER NOT NULL REFERENCES methods(id) ON DELETE CASCADE, kind TEXT, detail TEXT);
+CREATE INDEX IF NOT EXISTS entries_method ON entries(method_id);
+CREATE INDEX IF NOT EXISTS entries_kind ON entries(kind, detail);
 CREATE TABLE IF NOT EXISTS registrations(
     file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE, line INTEGER, kind TEXT,
     service_type TEXT, impl_type TEXT, route TEXT);
 CREATE INDEX IF NOT EXISTS registrations_file ON registrations(file_id);
 CREATE INDEX IF NOT EXISTS registrations_service ON registrations(service_type);
 """
-TABLES = ("registrations", "calls", "methods", "members", "type_bases", "types", "usings", "files", "meta")
+TABLES = ("registrations", "calls", "entries", "methods", "members", "type_bases", "types", "usings", "files", "meta")
 
 
 class ContextError(ValueError):
@@ -103,8 +109,11 @@ class Context:
     branch: str
     commit: str | None
     stats: ScanStats
+    source: WorkTree | GitTree
     shared: dict = field(default_factory=dict)
     _cache: dict = field(default_factory=dict)
+    remote: str = ""          # sync status of a remote branch, empty for the working tree
+    env: str | None = None    # environment the branch was chosen by
 
     def _memo(self, key: tuple, query: str, params: tuple) -> list[sqlite3.Row]:
         if key not in self._cache:
@@ -125,6 +134,10 @@ class Context:
     def file_path(self, file_id: int) -> str:
         rows = self._memo(("file_id", file_id), "SELECT path FROM files WHERE id=?", (file_id,))
         return rows[0]["path"] if rows else "?"
+
+    def file_lang(self, file_id: int) -> str:
+        rows = self._memo(("file_lang", file_id), "SELECT lang FROM files WHERE id=?", (file_id,))
+        return rows[0]["lang"] if rows else ""
 
     def usings(self, file_id: int) -> set[str]:
         rows = self._memo(("usings", file_id), "SELECT namespace FROM usings WHERE file_id=?", (file_id,))
@@ -175,15 +188,12 @@ class Context:
         return self._memo(("ext", name), "SELECT * FROM methods WHERE name=? AND extension=1", (name,))
 
     def handlers_for(self, request_type: str) -> list[sqlite3.Row]:
-        marks = ",".join("?" for _ in HANDLER_BASES)
-        rows = self._memo(
+        return self._memo(
             ("handlers", request_type),
-            f"SELECT m.* FROM type_bases b JOIN methods m ON m.type_id=b.type_id "
-            f"WHERE b.base_simple IN ({marks}) AND m.name='Handle' "
-            f"AND (b.base_args=? OR b.base_args LIKE ?)",
-            (*HANDLER_BASES, request_type, f"{request_type},%"),
+            "SELECT m.* FROM entries e JOIN methods m ON m.id=e.method_id "
+            "WHERE e.kind='mediatr' AND (e.detail=? OR e.detail LIKE ?)",
+            (request_type, f"{request_type},%"),
         )
-        return rows
 
     def proto_rpc(self, service: str, rpc: str) -> list[sqlite3.Row]:
         return self._memo(
@@ -211,25 +221,17 @@ class Context:
         ).fetchall()
 
     def entry_rows(self) -> list[sqlite3.Row]:
-        marks = ",".join("?" for _ in HANDLER_BASES)
+        """Entry points declared by the language packs. A gRPC candidate counts only if a proto service
+        of that name declares the rpc."""
         return self.connection.execute(
-            f"""
-            SELECT m.*, t.name AS type_name, t.route AS type_route, t.kind AS type_kind, 'http' AS entry_kind,
-                   NULL AS entry_detail
-              FROM methods m JOIN types t ON t.id=m.type_id WHERE m.http_method IS NOT NULL
-            UNION ALL
-            SELECT m.*, t.name, t.route, t.kind, 'grpc', substr(b.base_simple, 1, length(b.base_simple)-4)
-              FROM methods m JOIN types t ON t.id=m.type_id JOIN type_bases b ON b.type_id=t.id
-             WHERE m.override=1 AND b.base_simple LIKE '%Base'
-               AND EXISTS (SELECT 1 FROM types p JOIN methods r ON r.type_id=p.id
-                            WHERE p.kind='proto_service' AND p.name=substr(b.base_simple, 1, length(b.base_simple)-4)
-                              AND r.name=m.name)
-            UNION ALL
-            SELECT m.*, t.name, t.route, t.kind, 'mediatr', b.base_args
-              FROM methods m JOIN types t ON t.id=m.type_id JOIN type_bases b ON b.type_id=t.id
-             WHERE m.name='Handle' AND b.base_simple IN ({marks})
-            """,
-            HANDLER_BASES,
+            """
+            SELECT m.*, t.name AS type_name, t.route AS type_route, t.kind AS type_kind,
+                   e.kind AS entry_kind, e.detail AS entry_detail
+              FROM entries e JOIN methods m ON m.id=e.method_id JOIN types t ON t.id=m.type_id
+             WHERE e.kind <> 'grpc' OR EXISTS (
+                   SELECT 1 FROM types p JOIN methods r ON r.type_id=p.id
+                    WHERE p.kind='proto_service' AND p.name=e.detail AND r.name=m.name)
+            """
         ).fetchall()
 
     def symbols_like(self, needle: str, limit: int) -> tuple[list[sqlite3.Row], int]:
@@ -259,24 +261,33 @@ class ContextStore:
         self._shared: dict[Path, tuple[str, dict]] = {}
         self._paths: dict[tuple[str, str], Path] = {}
         self._key: bytes | None = None
+        self.remote = RemoteSync()
+        self._objects: dict[Path, GitObjects] = {}
 
-    def ensure(self, alias: str, root: Path, *, force: bool = False) -> Context:
+    def ensure(self, alias: str, root: Path, *, packs: tuple[LanguagePack, ...] | None = None,
+               target: BranchRef | None = None, force: bool = False) -> Context:
+        """The gate. Without `target` the checked-out working tree is indexed; with one, the latest commit of that
+        remote branch is synced (TTL, ls-remote, fetch) and indexed from git objects."""
         started = time.perf_counter()
-        head = read_head(root)
+        head, source, remote = self._select(root, target)
         self._prepare()
         path = self._database_path(alias, head.label)
         label = crypto.label_hash(alias, head.label)
         stats = ScanStats()
-        connection, meta = self._load(path, label, alias, stats)
+        packs = packs or languages.select(None)
+        suffixes = languages.suffixes(packs)
+        names = ",".join(pack.name for pack in packs)
+        connection, meta = self._load(path, label, alias, stats, names)
         if not force and _is_current(meta, head):
             stats.elapsed_ms = round((time.perf_counter() - started) * 1000)
-            return Context(connection, alias, head.label, head.commit, stats, self._shared_cache(path, meta))
+            return Context(connection, alias, head.label, head.commit, stats, source,
+                           self._shared_cache(path, meta), remote=remote, env=target and target.env)
         with _FileLock(path.with_name(path.name.removesuffix(DB_SUFFIX) + ".lock")):
-            connection, meta = self._load(path, label, alias, stats)
+            connection, meta = self._load(path, label, alias, stats, names)
             if force or not _is_current(meta, head):
                 connection.execute("BEGIN IMMEDIATE")
                 try:
-                    _scan(connection, root, stats)
+                    _scan(connection, source, stats, suffixes)
                     stats.scanned = True
                     changed = bool(stats.parsed or stats.removed or stats.unchanged_content) or any(
                         meta.get(key) != value for key, value in
@@ -285,7 +296,7 @@ class ContextStore:
                     if changed:
                         meta["generation"] = str(time.time_ns())
                         _write_meta(connection, alias=alias, branch=head.label, head_commit=head.commit or "",
-                                    schema_version=SCHEMA_VERSION, parser_version=indexer.PARSER_VERSION,
+                                    schema_version=SCHEMA_VERSION, parser_version=indexer.PARSER_VERSION, languages=names,
                                     complete="1", built_at=str(int(time.time())), generation=meta["generation"])
                     connection.execute("COMMIT")
                 except BaseException:
@@ -294,7 +305,28 @@ class ContextStore:
                 if changed:
                     self._save(path, label, connection)
         stats.elapsed_ms = round((time.perf_counter() - started) * 1000)
-        return Context(connection, alias, head.label, head.commit, stats, self._shared_cache(path, meta))
+        return Context(connection, alias, head.label, head.commit, stats, source,
+                       self._shared_cache(path, meta), remote=remote, env=target and target.env)
+
+    def _select(self, root: Path, target: BranchRef | None) -> tuple[HeadInfo, WorkTree | GitTree, str]:
+        """What to index: the working tree's HEAD, or the synced remote-tracking ref of `target`."""
+        if target is None:
+            return read_head(root), WorkTree(root), ""
+        located = locate_git_dirs(root)
+        if located is None:
+            raise ContextError("Remote branches need a git repository")
+        common = located[1]
+        try:
+            remote = remote_name(common, target.config.url)
+        except RemoteError as exc:
+            raise ContextError(str(exc)) from None
+        status = self.remote.sync(common, remote, target.branch, target.config)
+        commit = read_ref(common, common, f"refs/remotes/{remote}/{target.branch}")
+        if commit is None:
+            raise ContextError("Branch not found on remote" if status.startswith("branch missing")
+                               else "Branch is not fetched and the remote was not reached")
+        objects = self._objects.setdefault(common, GitObjects(common))
+        return HeadInfo(f"{remote}/{target.branch}", commit), GitTree(objects, commit), status
 
     def _shared_cache(self, path: Path, meta: dict[str, str]) -> dict:
         """Per-database cache reused across requests until a scan bumps the generation."""
@@ -342,9 +374,10 @@ class ContextStore:
         self._paths[(alias, label)] = path
         return path
 
-    def _load(self, path: Path, label: bytes, alias: str,
-              stats: ScanStats) -> tuple[sqlite3.Connection, dict[str, str]]:
-        """Return the in-memory database for `path`, decrypting again only if the file changed."""
+    def _load(self, path: Path, label: bytes, alias: str, stats: ScanStats,
+              names: str) -> tuple[sqlite3.Connection, dict[str, str]]:
+        """Return the in-memory database for `path`, decrypting again only if the file changed.
+        A database built for other languages is reset."""
         stamp = _stamp(path)
         loaded = self._loaded.get(path)
         if loaded is None or loaded.stamp != stamp:
@@ -361,7 +394,8 @@ class ContextStore:
                 loaded = _Loaded(connection, stamp)
                 self._loaded[path] = loaded
         meta = _meta(loaded.connection)
-        if meta.get("schema_version") != SCHEMA_VERSION or meta.get("parser_version") != indexer.PARSER_VERSION:
+        if (meta.get("schema_version"), meta.get("parser_version"), meta.get("languages")) != (
+                SCHEMA_VERSION, indexer.PARSER_VERSION, names):
             _reset(loaded.connection)
             meta = {}
         return loaded.connection, meta
@@ -517,22 +551,26 @@ def _reset(connection: sqlite3.Connection) -> None:
     connection.executescript(SCHEMA)
 
 
-def _scan(connection: sqlite3.Connection, root: Path, stats: ScanStats) -> None:
-    current = {relative: (size, mtime) for relative, size, mtime in iter_index_files(root, indexer.INDEXED_SUFFIXES)}
+def _scan(connection: sqlite3.Connection, source: WorkTree | GitTree, stats: ScanStats,
+          suffixes: tuple[str, ...]) -> None:
+    try:
+        current = source.listing(suffixes)
+    except GitObjectError:
+        raise ContextError("Git objects are unavailable for this branch") from None
     known = {row[1]: row for row in connection.execute("SELECT id, path, size, mtime_ns, sha1 FROM files")}
     stats.files = len(current)
     removed_ids = [row[0] for path, row in known.items() if path not in current]
     to_parse: list[tuple[str, bytes, bytes, int, int]] = []
     touched: list[tuple[int, int, int]] = []
-    for relative, (size, mtime) in current.items():
+    for relative, (size, mtime, blob) in current.items():
         row = known.get(relative)
-        if row is not None and row[2] == size and row[3] == mtime:
+        if row is not None and (row[4] == blob if blob else row[2] == size and row[3] == mtime):
             continue
-        try:
-            data = (root / relative).read_bytes()
-        except OSError:
+        data = source.read(relative)
+        if data is None:
             continue
-        digest = hashlib.sha1(data).digest()
+        digest = blob or blob_sha(data)
+        size = size or len(data)
         if row is not None and row[4] == digest:
             touched.append((size, mtime, row[0]))
             stats.unchanged_content += 1
@@ -579,7 +617,7 @@ def _insert(connection: sqlite3.Connection, items: list[tuple], facts_list: list
     }
     rows: dict[str, list[tuple]] = {name: [] for name in
                                     ("files", "usings", "types", "type_bases", "members", "methods", "calls",
-                                     "registrations")}
+                                     "entries", "registrations")}
     for (relative, _data, digest, size, mtime), facts in zip(items, facts_list):
         file_id = next_ids["files"]
         next_ids["files"] += 1
@@ -602,6 +640,7 @@ def _insert(connection: sqlite3.Connection, items: list[tuple], facts_list: list
                     method["signature"], method["start"], method["end"], method["http"], method["route"],
                 ))
                 rows["calls"].extend((method_id, *call) for call in method["calls"])
+                rows["entries"].extend((method_id, kind, detail) for kind, detail in method["entries"])
     for table, values in rows.items():
         if values:
             marks = ",".join("?" for _ in values[0])

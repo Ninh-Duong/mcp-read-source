@@ -13,8 +13,11 @@ from mcp.server import Server, ServerRequestContext
 from mcp.server.stdio import stdio_server
 from mcp.types import CallToolRequestParams, CallToolResult, ListToolsResult, PaginatedRequestParams, TextContent, Tool
 
+from mcp_read_source import languages
 from mcp_read_source.graph import Graph, GraphError
 from mcp_read_source.paths import MAX_FILE_BYTES, SKIP_DIRS, is_generated, is_skipped_path
+from mcp_read_source.remotesync import FETCH_MODES, BranchRef, RemoteConfig, valid_branch
+from mcp_read_source.sources import GitTree
 from mcp_read_source.store import Context, ContextError, ContextStore
 
 
@@ -28,6 +31,9 @@ MAX_READ_LINES = 200
 MAX_RESULTS = 100
 SEARCH_MODES = ("auto", "symbol", "text")
 ENTRY_KINDS = ("http", "grpc", "mediatr")
+PROJECT_KEYS = {"path", "languages", "url", "environments", "default_env", "fetch"}
+FETCH_KEYS = {"mode", "min_interval_seconds", "timeout_seconds"}
+ENV_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 
 class SourceReadError(ValueError):
@@ -35,24 +41,41 @@ class SourceReadError(ValueError):
 
 
 class SourceReader:
-    def __init__(self, projects: dict[str, str | Path], *, context_dir: str | Path | None = None) -> None:
+    def __init__(self, projects: dict[str, str | Path | dict[str, Any]], *, context_dir: str | Path | None = None) -> None:
+        """`projects` maps an alias to a root path, or to a dict: see `_remote_config` and docs/development.md."""
         self.projects: dict[str, Path] = {}
-        for alias, path in projects.items():
+        self.remotes: dict[str, RemoteConfig] = {}
+        self.packs: dict[str, tuple[languages.LanguagePack, ...]] = {}
+        for alias, spec in projects.items():
             if not isinstance(alias, str) or not ALIAS_RE.fullmatch(alias):
                 raise SourceReadError("Invalid project alias in source configuration")
+            path, names = (spec["path"], spec.get("languages")) if isinstance(spec, dict) else (spec, None)
+            try:
+                packs = languages.select(names)
+            except languages.UnknownLanguage as exc:
+                raise SourceReadError(str(exc)) from None
+            remote = _remote_config(spec if isinstance(spec, dict) else {})
             root = Path(path).expanduser().resolve()
             if not root.is_dir():
                 continue
             self.projects[alias] = root
+            self.packs[alias] = packs
+            self.remotes[alias] = remote
         self.store = ContextStore(Path(context_dir) if context_dir is not None else CONTEXT_DIR)
 
     def check_connection(self) -> dict[str, Any]:
-        return {"configured_projects": sorted(self.projects)}
+        result: dict[str, Any] = {
+            "configured_projects": sorted(self.projects),
+            "languages": {alias: [pack.name for pack in self.packs[alias]] for alias in sorted(self.projects)},
+        }
+        environments = {alias: {"default": self.remotes[alias].default_env, "branches": self.remotes[alias].environments}
+                        for alias in sorted(self.projects) if self.remotes[alias].environments}
+        return {**result, "environments": environments} if environments else result
 
-    def index(self, project: str, *, force: bool = False) -> dict[str, Any]:
+    def index(self, project: str, *, force: bool = False, env: str | None = None, branch: str | None = None) -> dict[str, Any]:
         if not isinstance(force, bool):
             raise SourceReadError("force must be a boolean")
-        context = self._context(project, force=force)
+        context = self._context(project, env=env, branch=branch, force=force)
         kinds: dict[str, int] = {}
         for entry in Graph(context).entries():
             kinds[entry["kind"]] = kinds.get(entry["kind"], 0) + 1
@@ -64,25 +87,26 @@ class SourceReader:
             "indexed": context.counts(), "entries": kinds,
         }
 
-    def find_entry(self, project: str, query: str, *, kind: str | None = None, limit: int = 20) -> dict[str, Any]:
+    def find_entry(self, project: str, query: str, *, kind: str | None = None, limit: int = 20,
+                   env: str | None = None, branch: str | None = None) -> dict[str, Any]:
         if not isinstance(query, str) or not query.strip() or len(query) > 500:
             raise SourceReadError("query must be non-empty and at most 500 characters")
         if kind is not None and kind not in ENTRY_KINDS:
             raise SourceReadError(f"kind must be one of {', '.join(ENTRY_KINDS)}")
         _check_limit(limit)
-        context = self._context(project)
+        context = self._context(project, env=env, branch=branch)
         matches, total = Graph(context).find_entries(query, kind, limit)
         return {**self._header(context), "matches": matches, "total": total}
 
     def trace(self, project: str, entry: str, *, max_depth: int | None = None,
-              include_external: bool = False) -> str:
+              include_external: bool = False, env: str | None = None, branch: str | None = None) -> str:
         if not isinstance(entry, str) or not entry.strip() or len(entry) > 500:
             raise SourceReadError("entry must be non-empty and at most 500 characters")
         if max_depth is not None and (not isinstance(max_depth, int) or isinstance(max_depth, bool) or max_depth < 1):
             raise SourceReadError("max_depth must be a positive integer")
         if not isinstance(include_external, bool):
             raise SourceReadError("include_external must be a boolean")
-        context = self._context(project)
+        context = self._context(project, env=env, branch=branch)
         graph = Graph(context)
         symbol = graph.locate(entry)
         if "_method" not in symbol:
@@ -92,7 +116,7 @@ class SourceReader:
         external = "listed" if include_external else "hidden"
         return "\n".join([
             f"project: {header['project']} | branch: {header['branch']} | commit: {header['commit']} | "
-            f"ai-context: {header['ai_context']}",
+            f"ai-context: {header['ai_context']}" + "".join(f" | {key}: {header[key]}" for key in ("env", "remote") if key in header),
             f"entry: {symbol['symbol']} | nodes: {stats['nodes']} | external calls: {stats['external_calls']} "
             f"({external}) | ambiguous calls: {stats['ambiguous_calls']}"
             + (" | TRUNCATED" if stats["truncated"] else ""),
@@ -102,18 +126,19 @@ class SourceReader:
             *lines,
         ])
 
-    def outline(self, project: str, path: str) -> str:
+    def outline(self, project: str, path: str, env: str | None = None, branch: str | None = None) -> str:
         relative = _safe_relative(path)
-        context = self._context(project)
+        context = self._context(project, env=env, branch=branch)
         lines = Graph(context).outline(relative)
         stale = self._is_stale(context, self._root(project), relative)
         header = f"{relative}" + (" | stale: file changed since the indexed commit" if stale else "")
         return "\n".join([header, *lines])
 
-    def read_symbol(self, project: str, symbol: str, *, start_line: int | None = None) -> dict[str, Any]:
+    def read_symbol(self, project: str, symbol: str, *, start_line: int | None = None,
+                    env: str | None = None, branch: str | None = None) -> dict[str, Any]:
         if not isinstance(symbol, str) or not symbol.strip() or len(symbol) > 500:
             raise SourceReadError("symbol must be non-empty and at most 500 characters")
-        context = self._context(project)
+        context = self._context(project, env=env, branch=branch)
         found = Graph(context).locate(symbol)
         begin = found["start_line"] if start_line is None else start_line
         if not isinstance(begin, int) or isinstance(begin, bool) or not found["start_line"] <= begin <= found["end_line"]:
@@ -128,7 +153,7 @@ class SourceReader:
         return result
 
     def search(self, project: str, query: str, *, glob: str | None = None, limit: int = 50,
-               mode: str = "auto") -> dict[str, Any]:
+               mode: str = "auto", env: str | None = None, branch: str | None = None) -> dict[str, Any]:
         root = self._root(project)
         if not isinstance(query, str) or not query.strip() or len(query) > 500:
             raise SourceReadError("query must be non-empty and at most 500 characters")
@@ -138,7 +163,7 @@ class SourceReader:
         if mode not in SEARCH_MODES:
             raise SourceReadError(f"mode must be one of {', '.join(SEARCH_MODES)}")
 
-        context = self._context(project)
+        context = self._context(project, env=env, branch=branch)
         if mode == "symbol" or (mode == "auto" and SYMBOL_QUERY_RE.fullmatch(query.strip())):
             result = self._search_symbols(context, query.strip(), glob, limit)
             if mode == "symbol" or result["total"]:
@@ -147,9 +172,8 @@ class SourceReader:
         matches: list[dict[str, Any]] = []
         total = 0
         needle = query.casefold()
-        files, truncated = self._candidate_files(root, glob=glob)
-        for path, relative in files:
-            text = self._read_text(path)
+        texts, truncated = self._searchable(context, root, glob)
+        for relative, text in texts:
             if text is None or needle not in text.casefold():
                 continue
             for line_number, line in enumerate(text.splitlines(), start=1):
@@ -157,10 +181,11 @@ class SourceReader:
                     total += 1
                     if len(matches) < limit:
                         matches.append({"path": relative, "line": line_number, "text": line[:1000]})
-        return {"source": "disk", "matches": matches, "total": total, "truncated": truncated}
+        return {"source": "git" if isinstance(context.source, GitTree) else "disk", "matches": matches,
+                "total": total, "truncated": truncated}
 
     def read(self, project: str, path: str, *, start_line: int = 1, max_lines: int = 200,
-             _context: Context | None = None) -> dict[str, Any]:
+             env: str | None = None, branch: str | None = None, _context: Context | None = None) -> dict[str, Any]:
         root = self._root(project)
         if not isinstance(path, str) or not path.strip():
             raise SourceReadError("path must be a non-empty relative path")
@@ -169,8 +194,9 @@ class SourceReader:
             raise SourceReadError("start_line must be a positive integer")
         if not isinstance(max_lines, int) or isinstance(max_lines, bool) or not 1 <= max_lines <= MAX_READ_LINES:
             raise SourceReadError(f"max_lines must be between 1 and {MAX_READ_LINES}")
-        if _context is None:
-            self._context(project)
+        context = _context or self._context(project, env=env, branch=branch)
+        if isinstance(context.source, GitTree):
+            return self._read_git(context, project, posix, start_line, max_lines)
 
         target = (root / Path(*posix.parts)).resolve(strict=False)
         if not target.is_relative_to(root) or self._is_skipped_path(target.relative_to(root)):
@@ -184,26 +210,46 @@ class SourceReader:
         text = self._read_text(resolved)
         if text is None:
             raise SourceReadError("source file is binary, private, or exceeds 1 MiB")
-        lines = text.splitlines()
-        start_index = start_line - 1
-        selected = lines[start_index:start_index + max_lines]
-        end_line = min(len(lines), start_index + len(selected))
-        return {
-            "project": project,
-            "path": resolved.relative_to(root).as_posix(),
-            "start_line": start_line,
-            "end_line": end_line,
-            "total_lines": len(lines),
-            "content": "\n".join(selected),
-        }
+        return _excerpt(project, resolved.relative_to(root).as_posix(), text, start_line, max_lines)
+
+    def _read_git(self, context: Context, project: str, posix: PurePosixPath, start_line: int,
+                  max_lines: int) -> dict[str, Any]:
+        if self._is_skipped_path(posix):
+            raise SourceReadError("path is outside the registered source files")
+        data = context.source.read(posix.as_posix())
+        if data is None:
+            raise SourceReadError("source file does not exist or exceeds 1 MiB")
+        text = _decode(data)
+        if text is None:
+            raise SourceReadError("source file is binary, private, or exceeds 1 MiB")
+        return _excerpt(project, posix.as_posix(), text, start_line, max_lines)
 
     def _root(self, project: str) -> Path:
         if not isinstance(project, str) or project not in self.projects:
             raise SourceReadError("Unknown project alias")
         return self.projects[project]
 
-    def _context(self, project: str, *, force: bool = False) -> Context:
-        return self.store.ensure(project, self._root(project), force=force)
+    def _context(self, project: str, *, env: str | None = None, branch: str | None = None,
+                 force: bool = False) -> Context:
+        root = self._root(project)
+        target = self._target(project, env, branch)
+        return self.store.ensure(project, root, packs=self.packs[project], target=target, force=force)
+
+    def _target(self, project: str, env: str | None, branch: str | None) -> BranchRef | None:
+        """The remote branch to read: `branch`, else the branch of `env`, else of `default_env`, else the working tree."""
+        config = self.remotes[project]
+        if branch is not None:
+            if not valid_branch(branch):
+                raise SourceReadError("branch is not a valid branch name")
+            return BranchRef(branch, config)
+        if env is not None and not isinstance(env, str):
+            raise SourceReadError("env must be a string")
+        name = env if env is not None else config.default_env
+        if name is None:
+            return None
+        if name not in config.environments:
+            raise SourceReadError("Unknown environment")
+        return BranchRef(config.environments[name], config, name)
 
     @staticmethod
     def _header(context: Context) -> dict[str, Any]:
@@ -211,10 +257,13 @@ class SourceReader:
             "project": context.alias, "branch": context.branch,
             "commit": context.commit[:12] if context.commit else None,
             "ai_context": "rescanned" if context.stats.scanned else "cached (no scan)",
+            **({"env": context.env} if context.env else {}), **({"remote": context.remote} if context.remote else {}),
         }
 
     @staticmethod
     def _is_stale(context: Context, root: Path, relative: str) -> bool:
+        if isinstance(context.source, GitTree):
+            return False
         record = context.file_record(relative)
         try:
             info = (root / relative).stat()
@@ -277,14 +326,38 @@ class SourceReader:
         try:
             with path.open("rb") as handle:
                 size = os.fstat(handle.fileno()).st_size
-                if size > MAX_FILE_BYTES:
-                    return None
-                data = handle.read(size + 1)
-            if len(data) > MAX_FILE_BYTES or b"\x00" in data:
-                return None
-            return data.decode("utf-8")
-        except (OSError, UnicodeDecodeError):
+                return _decode(handle.read(size + 1)) if size <= MAX_FILE_BYTES else None
+        except OSError:
             return None
+
+    def _searchable(self, context: Context, root: Path, glob: str | None):
+        """(relative path, text or None) of every file a text search covers, and whether the file limit cut it."""
+        if isinstance(context.source, GitTree):
+            names = sorted(name for name in context.source.listing(None) if not glob or fnmatch.fnmatchcase(name, glob))
+            return ((name, _decode(context.source.read(name))) for name in names[:MAX_SEARCH_FILES]), \
+                len(names) > MAX_SEARCH_FILES
+        files, truncated = self._candidate_files(root, glob=glob)
+        return ((relative, self._read_text(path)) for path, relative in files), truncated
+
+
+def _decode(data: bytes | None) -> str | None:
+    """UTF-8 text of a source file, or None when it is missing, binary or over the size limit."""
+    if data is None or len(data) > MAX_FILE_BYTES or b"\x00" in data:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _excerpt(project: str, relative: str, text: str, start_line: int, max_lines: int) -> dict[str, Any]:
+    lines = text.splitlines()
+    selected = lines[start_line - 1:start_line - 1 + max_lines]
+    return {
+        "project": project, "path": relative, "start_line": start_line,
+        "end_line": min(len(lines), start_line - 1 + len(selected)), "total_lines": len(lines),
+        "content": "\n".join(selected),
+    }
 
 
 def _is_link(path: Path) -> bool:
@@ -307,7 +380,7 @@ def _safe_relative(path: Any) -> str:
     return posix.as_posix()
 
 
-def load_projects(path: str | Path = PRIVATE_CONFIG) -> dict[str, Path]:
+def load_projects(path: str | Path = PRIVATE_CONFIG) -> dict[str, Path | dict[str, Any]]:
     config_path = Path(path).resolve()
     private_root = (ROOT / "config" / "private").resolve()
     if not config_path.is_relative_to(private_root):
@@ -318,26 +391,59 @@ def load_projects(path: str | Path = PRIVATE_CONFIG) -> dict[str, Path]:
         value = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise SourceReadError(f"Could not read source config ({type(exc).__name__})") from None
-    projects = value.get("projects") if isinstance(value, dict) and value.get("version") == 1 else None
+    projects = value.get("projects") if isinstance(value, dict) and value.get("version") in (1, 2) else None
     if not isinstance(projects, dict):
-        raise SourceReadError("Source project config must contain a version 1 projects object")
-    result: dict[str, Path] = {}
-    for alias, root in projects.items():
-        if not isinstance(alias, str) or not ALIAS_RE.fullmatch(alias) or not isinstance(root, str) or not root.strip():
+        raise SourceReadError("Source project config must contain a version 1 or 2 projects object")
+    result: dict[str, Path | dict[str, Any]] = {}
+    for alias, entry in projects.items():
+        if not isinstance(alias, str) or not ALIAS_RE.fullmatch(alias):
             raise SourceReadError("Invalid source project config entry")
-        result[alias] = Path(root).expanduser()
+        result[alias] = _project_entry(entry, version=value["version"])
     return result
+
+
+def _project_entry(entry: Any, *, version: int) -> Path | dict[str, Any]:
+    """A version 1 entry is a path string; a version 2 entry may also be a dict (see `_remote_config`)."""
+    if isinstance(entry, str) and entry.strip():
+        return Path(entry).expanduser()
+    if version == 2 and isinstance(entry, dict) and set(entry) <= PROJECT_KEYS             and isinstance(entry.get("path"), str) and entry["path"].strip():
+        names = entry.get("languages")
+        if names is None or isinstance(names, list) and all(isinstance(name, str) and name for name in names):
+            _remote_config(entry)
+            return {**entry, "path": Path(entry["path"]).expanduser()}
+    raise SourceReadError("Invalid source project config entry")
+
+
+def _remote_config(spec: dict[str, Any]) -> RemoteConfig:
+    """Validate the source settings of one project: `url`, `environments` {env: branch}, `default_env`, `fetch`."""
+    url, environments = spec.get("url"), spec.get("environments", {})
+    default_env, fetch = spec.get("default_env"), spec.get("fetch", {})
+    valid = (url is None or isinstance(url, str) and bool(url.strip()))         and isinstance(environments, dict)         and all(isinstance(name, str) and ENV_RE.fullmatch(name) and valid_branch(branch)
+                for name, branch in environments.items())         and (default_env is None or isinstance(default_env, str) and default_env in environments)         and isinstance(fetch, dict) and set(fetch) <= FETCH_KEYS and fetch.get("mode", "auto") in FETCH_MODES         and _is_number(fetch.get("min_interval_seconds", 60), 0, 86400)         and _is_number(fetch.get("timeout_seconds", 30), 1, 300)
+    if not valid:
+        raise SourceReadError("Invalid source project config entry")
+    return RemoteConfig(url, dict(environments), default_env, fetch.get("mode", "auto"),
+                        float(fetch.get("min_interval_seconds", 60)), float(fetch.get("timeout_seconds", 30)))
+
+
+def _is_number(value: Any, low: float, high: float) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and low <= value <= high
 
 
 def _tool(name: str, description: str, properties: dict[str, Any], required: list[str]) -> Tool:
     return Tool(
         name=name, description=description,
-        inputSchema={"type": "object", "properties": properties, "required": required, "additionalProperties": False},
+        inputSchema={"type": "object", "properties": {**properties, **(REF if "project" in properties else {})},
+                     "required": required, "additionalProperties": False},
         annotations={"readOnlyHint": True},
     )
 
 
 PROJECT = {"type": "string", "description": "Registered project alias."}
+REF = {
+    "env": {"type": "string", "description": "Environment from the project config (for example prod, stg, dev): read the latest commit of its branch. Default: the project default_env, else the checked-out working tree."},
+    "branch": {"type": "string", "description": "Remote branch to read; overrides env."},
+}
 TOOLS = [
     _tool("source__check_connection", "Return configured source project aliases without exposing local paths.", {}, []),
     _tool(
@@ -398,36 +504,37 @@ def create_server(reader: SourceReader) -> Server:
 
     async def call_tool(_ctx: ServerRequestContext, params: CallToolRequestParams) -> CallToolResult:
         arguments = params.arguments or {}
+        ref = {"env": arguments.get("env"), "branch": arguments.get("branch")}
         try:
             if params.name == "source__check_connection":
                 result: Any = reader.check_connection()
             elif params.name == "source__index":
-                result = reader.index(arguments.get("project"), force=arguments.get("force", False))
+                result = reader.index(arguments.get("project"), force=arguments.get("force", False), **ref)
             elif params.name == "source__find_entry":
                 result = reader.find_entry(
                     arguments.get("project"), arguments.get("query"),
-                    kind=arguments.get("kind"), limit=arguments.get("limit", 20),
+                    kind=arguments.get("kind"), limit=arguments.get("limit", 20), **ref,
                 )
             elif params.name == "source__trace":
                 result = reader.trace(
                     arguments.get("project"), arguments.get("entry"),
-                    max_depth=arguments.get("max_depth"), include_external=arguments.get("include_external", False),
+                    max_depth=arguments.get("max_depth"), include_external=arguments.get("include_external", False), **ref,
                 )
             elif params.name == "source__outline":
-                result = reader.outline(arguments.get("project"), arguments.get("path"))
+                result = reader.outline(arguments.get("project"), arguments.get("path"), **ref)
             elif params.name == "source__read_symbol":
                 result = reader.read_symbol(
-                    arguments.get("project"), arguments.get("symbol"), start_line=arguments.get("start_line"),
+                    arguments.get("project"), arguments.get("symbol"), start_line=arguments.get("start_line"), **ref,
                 )
             elif params.name == "source__search":
                 result = reader.search(
                     arguments.get("project"), arguments.get("query"),
-                    glob=arguments.get("glob"), limit=arguments.get("limit", 50), mode=arguments.get("mode", "auto"),
+                    glob=arguments.get("glob"), limit=arguments.get("limit", 50), mode=arguments.get("mode", "auto"), **ref,
                 )
             elif params.name == "source__read":
                 result = reader.read(
                     arguments.get("project"), arguments.get("path"),
-                    start_line=arguments.get("start_line", 1), max_lines=arguments.get("max_lines", MAX_READ_LINES),
+                    start_line=arguments.get("start_line", 1), max_lines=arguments.get("max_lines", MAX_READ_LINES), **ref,
                 )
             else:
                 return CallToolResult(content=[TextContent(type="text", text="Unknown source tool")], is_error=True)

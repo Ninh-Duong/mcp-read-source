@@ -5,6 +5,19 @@ alias. Every tool except `source__check_connection` runs the ai-context gate fir
 [ai-context.md](ai-context.md)); "scans" below means "may run the incremental scan when the commit
 changed".
 
+## Choosing the code: `env` and `branch`
+
+Every tool except `source__check_connection` accepts two optional arguments. Which code is read, in order:
+`branch` (any valid remote branch name, overrides `env`) → `env` (a key of the project's `environments`, for
+example `prod`, `stg`, `dev`) → the project's `default_env` → the checked-out working tree (when the project
+has no `default_env`).
+
+A remote branch is read as its **latest commit**: before answering, the gate checks the remote (see
+[ai-context.md](ai-context.md#remote-branches)) and indexes from git objects without touching the working
+tree. Results then carry `env` (when chosen by environment) and `remote` (`up to date`, `fetched`,
+`unreachable`, `branch missing on remote`, each with `checked Ns ago`, or `fetch off`). `branch` is
+`origin/<branch>` and `stale` is never true, because file contents come from the indexed commit.
+
 ## Recommended agent workflow
 
 1. `source__find_entry(project, "customer search")` → pick an entry `id` (`path:line`).
@@ -17,13 +30,13 @@ changed".
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `source__check_connection` | none | `configured_projects` (aliases only). No gate. |
+| `source__check_connection` | none | `configured_projects` (aliases only), `languages` (`{alias: [pack names]}`) and, for projects that declare them, `environments` (`{alias: {default, branches}}`). Never urls or paths. No gate. |
 | `source__index` | `project`, `force?` | `branch`, `commit` (12 chars), `ai_context` (`cached (no scan)` or `rescanned`), `files_seen`, `parsed`, `unchanged_content`, `removed`, `seeded_from_other_branch`, `elapsed_ms`, `indexed` counts, `entries` per kind. `force=true` rescans even when the commit matches. |
 | `source__find_entry` | `project`, `query`, `kind?` (`http`, `grpc`, `mediatr`), `limit?` (1–100, default 20) | `matches[]` with `id` (`path:line`), `kind`, `name` (`GET /api/x/{id}`, `Service.Rpc`, `Request -> Handler.Handle`), `handler`, `path`, `line`, `end_line`, `score`; `total`. Exact and substring matches rank first; fuzzy matching (typos) only runs when nothing matches directly. |
 | `source__trace` | `project`, `entry`, `max_depth?` (default unlimited, hard cap 400), `include_external?` | Plain text: a header (branch, commit, cache state, node and call counts, legend) and the tree. `entry` accepts an entry id, `path:line`, a route, `Controller.Action`, `Service.Rpc` or `Type.Method`. Output is capped at 3000 lines (`TRUNCATED` in the header). |
 | `source__outline` | `project`, `path` | Plain text: the path (plus `stale` when the file changed since the indexed commit), then each type and its methods with signatures and `Lstart-end`. |
 | `source__read_symbol` | `project`, `symbol`, `start_line?` | `symbol`, `kind`, `path`, `start_line`, `end_line`, `signature`, `content`, `read_from`, `read_to`, `stale`, and `next_start_line` when the symbol is longer than 200 lines. `symbol` accepts `path:line`, `Type.Method` or `Type`. |
-| `source__search` | `project`, `query`, `glob?`, `limit?` (1–100, default 50), `mode?` | `mode=auto` (default): identifier-like queries are looked up in ai-context symbols (types, methods, routes); if nothing matches, falls back to a text scan. `mode=symbol`: ai-context only. `mode=text`: case-insensitive substring scan of up to 20000 files. Result has `source` (`ai-context` or `disk`), `matches`, `total`, `truncated`. |
+| `source__search` | `project`, `query`, `glob?`, `limit?` (1–100, default 50), `mode?` | `mode=auto` (default): identifier-like queries are looked up in ai-context symbols (types, methods, routes); if nothing matches, falls back to a text scan. `mode=symbol`: ai-context only. `mode=text`: case-insensitive substring scan of up to 20000 files. Result has `source` (`ai-context`, `disk` or `git`), `matches`, `total`, `truncated`. |
 | `source__read` | `project`, `path`, `start_line?`, `max_lines?` (1–200) | `path`, `start_line`, `end_line`, `total_lines`, `content`. |
 
 ## Trace legend
@@ -54,6 +67,8 @@ AcbController.Get  src/Api/AcbController.cs:12-18
 ## Errors
 
 Errors are returned with `isError` and a short message that never contains absolute paths, e.g.
-`Unknown project alias`, `File is not indexed`, `Several methods match: A.B @ src/a.cs:10; …`,
+`Unknown project alias`, `File is not indexed`, `Several methods match: A.B @ src/a.cs:10; …`, `Unknown environment`, `branch is not a valid branch name`,
+`Branch not found on remote`, `Branch is not fetched and the remote was not reached`,
+`The configured url matches no remote of the repository`, `Remote branches need a git repository`,
 `path must remain inside the registered project`. Unexpected failures return
 `Source read failed (<ExceptionType>)`.

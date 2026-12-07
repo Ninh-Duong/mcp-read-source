@@ -1,0 +1,329 @@
+## trace GET /api/Acb/{id}
+entry: AcbController.Get | nodes: 11 | external calls: 1 (listed) | ambiguous calls: 2
+legend: Lnn = call line in parent | [via] how the call was resolved | ↺ expanded above | ⟲ recursive | ? ambiguous (every candidate shown) | read a node with source__read_symbol('path:line')
+
+AcbController.Get  src/Api/AcbController.cs:12-18
+├─ L15 AcbService.GetAsync  src/Services/AcbService.cs:6-10  [DI IAcbService]
+│  ├─ L8 CoreProto.GetItem (proto)  protos/core.proto:5-5  [gRPC client]
+│  │  └─ CoreProtoService.GetItem  src/Core/CoreProtoService.cs:5-8  [gRPC server]
+│  │     ├─ L7 SqlItemRepository.FindAsync  src/Core/CoreProtoService.cs:11-11  [impl IItemRepository]  ? ambiguous
+│  │     │  └─ L11 SqlItemRepository.Load  src/Core/CoreProtoService.cs:11-11
+│  │     └─ L7 CachedItemRepository.FindAsync  src/Core/CoreProtoService.cs:12-12  [impl IItemRepository]  ? ambiguous
+│  └─ L9 AcbService.Map  src/Services/AcbService.cs:11-11
+│     └─ L11 AcbService.Map  src/Services/AcbService.cs:12-12
+│        └─ L12 AcbService.Map  src/Services/AcbService.cs:12-12  ⟲ recursive
+├─ L16 RefreshAcbHandler.Handle  src/Handlers/RefreshAcbHandler.cs:5-5  [MediatR RefreshAcbCommand]
+└─ L17 Ok  ✗ external
+
+## trace CoreProto.GetItem
+entry: CoreProto.GetItem (proto) | nodes: 5 | external calls: 0 (listed) | ambiguous calls: 2
+legend: Lnn = call line in parent | [via] how the call was resolved | ↺ expanded above | ⟲ recursive | ? ambiguous (every candidate shown) | read a node with source__read_symbol('path:line')
+
+CoreProto.GetItem (proto)  protos/core.proto:5-5
+└─ CoreProtoService.GetItem  src/Core/CoreProtoService.cs:5-8  [gRPC server]
+   ├─ L7 SqlItemRepository.FindAsync  src/Core/CoreProtoService.cs:11-11  [impl IItemRepository]  ? ambiguous
+   │  └─ L11 SqlItemRepository.Load  src/Core/CoreProtoService.cs:11-11
+   └─ L7 CachedItemRepository.FindAsync  src/Core/CoreProtoService.cs:12-12  [impl IItemRepository]  ? ambiguous
+
+## trace RefreshAcbHandler.Handle
+entry: RefreshAcbHandler.Handle | nodes: 1 | external calls: 0 (listed) | ambiguous calls: 0
+legend: Lnn = call line in parent | [via] how the call was resolved | ↺ expanded above | ⟲ recursive | ? ambiguous (every candidate shown) | read a node with source__read_symbol('path:line')
+
+RefreshAcbHandler.Handle  src/Handlers/RefreshAcbHandler.cs:5-5
+
+## trace GET /health
+entry: GET /health | nodes: 1 | external calls: 1 (listed) | ambiguous calls: 0
+legend: Lnn = call line in parent | [via] how the call was resolved | ↺ expanded above | ⟲ recursive | ? ambiguous (every candidate shown) | read a node with source__read_symbol('path:line')
+
+GET /health  src/Startup.cs:8-8
+└─ L8 Results.Ok  ✗ external
+
+## find_entry acb
+[
+ {
+  "id": "src/Api/AcbController.cs:12",
+  "kind": "http",
+  "name": "GET /api/Acb/{id}",
+  "handler": "AcbController.Get",
+  "path": "src/Api/AcbController.cs",
+  "line": 12,
+  "end_line": 18,
+  "score": 2.08
+ },
+ {
+  "id": "src/Handlers/RefreshAcbHandler.cs:5",
+  "kind": "mediatr",
+  "name": "RefreshAcbCommand -> RefreshAcbHandler.Handle",
+  "handler": "RefreshAcbHandler.Handle",
+  "path": "src/Handlers/RefreshAcbHandler.cs",
+  "line": 5,
+  "end_line": 5,
+  "score": 2.06
+ }
+]
+
+## find_entry GET /api/Acb/{id}
+[
+ {
+  "id": "src/Api/AcbController.cs:12",
+  "kind": "http",
+  "name": "GET /api/Acb/{id}",
+  "handler": "AcbController.Get",
+  "path": "src/Api/AcbController.cs",
+  "line": 12,
+  "end_line": 18,
+  "score": 3.0
+ }
+]
+
+## find_entry AcbControler.Get
+[
+ {
+  "id": "src/Api/AcbController.cs:12",
+  "kind": "http",
+  "name": "GET /api/Acb/{id}",
+  "handler": "AcbController.Get",
+  "path": "src/Api/AcbController.cs",
+  "line": 12,
+  "end_line": 18,
+  "score": 0.97
+ }
+]
+
+## find_entry GetItem
+[
+ {
+  "id": "src/Core/CoreProtoService.cs:5",
+  "kind": "grpc",
+  "name": "CoreProto.GetItem",
+  "handler": "CoreProtoService.GetItem",
+  "path": "src/Core/CoreProtoService.cs",
+  "line": 5,
+  "end_line": 8,
+  "score": 3.0
+ }
+]
+
+## find_entry RefreshAcbCommand
+[
+ {
+  "id": "src/Handlers/RefreshAcbHandler.cs:5",
+  "kind": "mediatr",
+  "name": "RefreshAcbCommand -> RefreshAcbHandler.Handle",
+  "handler": "RefreshAcbHandler.Handle",
+  "path": "src/Handlers/RefreshAcbHandler.cs",
+  "line": 5,
+  "end_line": 5,
+  "score": 3.0
+ }
+]
+
+## find_entry health
+[
+ {
+  "id": "src/Startup.cs:8",
+  "kind": "http",
+  "name": "GET /health",
+  "handler": "GET /health",
+  "path": "src/Startup.cs",
+  "line": 8,
+  "end_line": 8,
+  "score": 3.0
+ }
+]
+
+## outline protos/core.proto
+protos/core.proto
+proto_service CoreProto  L4-6
+  rpc GetItem(ItemRequest) returns (ItemReply)  L5-5
+proto_message ItemRequest  L7-7
+proto_message ItemReply  L8-8
+
+## outline src/Api/AcbController.cs
+src/Api/AcbController.cs
+class AcbController  L4-19  [Route api/[controller]]
+  public AcbController(IAcbService acbService, IMediator mediator)  L10-10
+  public async Task<IActionResult> Get(int id)  L12-18  [GET {id}]
+
+## outline src/Core/CoreProtoService.cs
+src/Core/CoreProtoService.cs
+class CoreProtoService  L2-9
+  public override async Task<ItemReply> GetItem(ItemRequest request, ServerCallContext context)  L5-8
+interface IItemRepository  L10-10
+  Task<ItemReply> FindAsync(int id)  L10-10
+class SqlItemRepository  L11-11
+  public Task<ItemReply> FindAsync(int id)  L11-11
+  private Task<ItemReply> Load(int id)  L11-11
+class CachedItemRepository  L12-12
+  public Task<ItemReply> FindAsync(int id)  L12-12
+
+## outline src/Handlers/RefreshAcbHandler.cs
+src/Handlers/RefreshAcbHandler.cs
+record RefreshAcbCommand  L2-2
+class RefreshAcbHandler  L3-6
+  public Task Handle(RefreshAcbCommand request, CancellationToken ct)  L5-5
+
+## outline src/Services/AcbService.cs
+src/Services/AcbService.cs
+class AcbService  L2-13
+  public AcbService(CoreProto.CoreProtoClient core)  L5-5
+  public async Task<AcbDto> GetAsync(int id)  L6-10
+  public AcbDto Map(ItemReply reply)  L11-11
+  public AcbDto Map(ItemReply reply, int depth)  L12-12
+
+## outline src/Services/IAcbService.cs
+src/Services/IAcbService.cs
+interface IAcbService  L2-2
+  Task<AcbDto> GetAsync(int id)  L2-2
+
+## outline src/Startup.cs
+src/Startup.cs
+class Startup  L2-10
+  public static void Configure(IServiceCollection services, WebApplication app)  L4-9
+minimal_api MinimalApi  L8-8
+  GET /health  L8-8  [GET /health]
+
+## outline tests/Shop.Tests/FakeAcbService.cs
+tests/Shop.Tests/FakeAcbService.cs
+class FakeAcbService  L2-2
+  public Task<AcbDto> GetAsync(int id)  L2-2
+
+## search Get
+[
+ {
+  "path": "src/Api/AcbController.cs",
+  "line": 12,
+  "end_line": 18,
+  "kind": "method",
+  "symbol": "AcbController.Get",
+  "text": "public async Task<IActionResult> Get(int id)"
+ },
+ {
+  "path": "protos/core.proto",
+  "line": 5,
+  "end_line": 5,
+  "kind": "rpc",
+  "symbol": "CoreProto.GetItem",
+  "text": "rpc GetItem(ItemRequest) returns (ItemReply)"
+ },
+ {
+  "path": "src/Core/CoreProtoService.cs",
+  "line": 5,
+  "end_line": 8,
+  "kind": "method",
+  "symbol": "CoreProtoService.GetItem",
+  "text": "public override async Task<ItemReply> GetItem(ItemRequest request, ServerCallContext context)"
+ },
+ {
+  "path": "src/Services/AcbService.cs",
+  "line": 6,
+  "end_line": 10,
+  "kind": "method",
+  "symbol": "AcbService.GetAsync",
+  "text": "public async Task<AcbDto> GetAsync(int id)"
+ },
+ {
+  "path": "tests/Shop.Tests/FakeAcbService.cs",
+  "line": 2,
+  "end_line": 2,
+  "kind": "method",
+  "symbol": "FakeAcbService.GetAsync",
+  "text": "public Task<AcbDto> GetAsync(int id)"
+ },
+ {
+  "path": "src/Services/IAcbService.cs",
+  "line": 2,
+  "end_line": 2,
+  "kind": "method",
+  "symbol": "IAcbService.GetAsync",
+  "text": "Task<AcbDto> GetAsync(int id)"
+ },
+ {
+  "path": "src/Startup.cs",
+  "line": 8,
+  "end_line": 8,
+  "kind": "minimal_api",
+  "symbol": "MinimalApi.GET /health",
+  "text": "GET /health"
+ }
+]
+
+## search Acb
+[
+ {
+  "path": "src/Services/AcbService.cs",
+  "line": 2,
+  "end_line": 13,
+  "kind": "class",
+  "symbol": "AcbService",
+  "text": "class AcbService"
+ },
+ {
+  "path": "src/Services/AcbService.cs",
+  "line": 5,
+  "end_line": 5,
+  "kind": "constructor",
+  "symbol": "AcbService.AcbService",
+  "text": "public AcbService(CoreProto.CoreProtoClient core)"
+ },
+ {
+  "path": "src/Services/IAcbService.cs",
+  "line": 2,
+  "end_line": 2,
+  "kind": "interface",
+  "symbol": "IAcbService",
+  "text": "interface IAcbService"
+ },
+ {
+  "path": "src/Api/AcbController.cs",
+  "line": 4,
+  "end_line": 19,
+  "kind": "class",
+  "symbol": "AcbController",
+  "text": "class AcbController"
+ },
+ {
+  "path": "src/Api/AcbController.cs",
+  "line": 10,
+  "end_line": 10,
+  "kind": "constructor",
+  "symbol": "AcbController.AcbController",
+  "text": "public AcbController(IAcbService acbService, IMediator mediator)"
+ },
+ {
+  "path": "tests/Shop.Tests/FakeAcbService.cs",
+  "line": 2,
+  "end_line": 2,
+  "kind": "class",
+  "symbol": "FakeAcbService",
+  "text": "class FakeAcbService"
+ },
+ {
+  "path": "src/Handlers/RefreshAcbHandler.cs",
+  "line": 2,
+  "end_line": 2,
+  "kind": "record",
+  "symbol": "RefreshAcbCommand",
+  "text": "record RefreshAcbCommand"
+ },
+ {
+  "path": "src/Handlers/RefreshAcbHandler.cs",
+  "line": 3,
+  "end_line": 6,
+  "kind": "class",
+  "symbol": "RefreshAcbHandler",
+  "text": "class RefreshAcbHandler"
+ }
+]
+
+## search IItemRepository
+[
+ {
+  "path": "src/Core/CoreProtoService.cs",
+  "line": 10,
+  "end_line": 10,
+  "kind": "interface",
+  "symbol": "IItemRepository",
+  "text": "interface IItemRepository"
+ }
+]

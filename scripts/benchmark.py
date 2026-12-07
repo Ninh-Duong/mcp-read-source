@@ -1,6 +1,9 @@
 """Time the ai-context pipeline against a local repository.
 
-Usage: uv run --locked python scripts/benchmark.py <repository-root> [--query TEXT]
+Usage: uv run --locked python scripts/benchmark.py <repository-root> [--query TEXT] [--branch NAME [--fetch]]
+
+With --branch the index is built from the latest local commit of that remote branch (git objects) instead of the
+working tree; fetching stays off unless --fetch is given (then ls-remote/fetch run against the real remote).
 
 The index is written to a temporary directory that is deleted afterwards. Only timings and counts
 are printed, never the repository path.
@@ -33,13 +36,20 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--query", default="get", help="find_entry query used to pick an entry to trace")
+    parser.add_argument("--branch", help="read this remote branch from git objects instead of the working tree")
+    parser.add_argument("--fetch", action="store_true", help="with --branch: allow ls-remote/fetch (touches the remote)")
     args = parser.parse_args()
+    spec: dict = {"path": args.root}
+    if args.branch:
+        spec.update(environments={"bench": args.branch}, default_env="bench",
+                    fetch={"mode": "auto" if args.fetch else "off", "min_interval_seconds": 60})
     with tempfile.TemporaryDirectory() as context_dir:
-        reader = SourceReader({"bench": args.root}, context_dir=context_dir)
+        reader = SourceReader({"bench": spec}, context_dir=context_dir)
         try:
             first = timed("first build", lambda: reader.index("bench"))
-            timed("gate, commit unchanged", lambda: reader.index("bench"), 20)
-            other = SourceReader({"bench": args.root}, context_dir=context_dir)
+            print(f"source: {first.get('branch')} remote: {first.get('remote', 'working tree')}")
+            timed("gate, commit unchanged (TTL hit)", lambda: reader.index("bench"), 20)
+            other = SourceReader({"bench": spec}, context_dir=context_dir)
             timed("gate in a new process (decrypt)", lambda: other.index("bench"))
             other.store.close()
             timed("forced incremental rescan", lambda: reader.index("bench", force=True))

@@ -3,20 +3,16 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any
 
+from mcp_read_source import languages
+from mcp_read_source.languages.base import Resolver, Target
 from mcp_read_source.store import Context
 
 
 MAX_TRACE_LINES = 3000
 MAX_TRACE_DEPTH = 400
-MAX_BASE_DEPTH = 6
-MEDIATOR_CALLS = {"Send", "Publish", "SendAsync", "PublishAsync", "CreateStream"}
-CALLABLE_KINDS = ("method", "property", "minimal_api", "rpc")
-TEST_PATH_RE = re.compile(r"(^|/)(tests?|[^/]*\.tests?|[^/]*tests)/", re.IGNORECASE)
-GENERIC_PARAM_RE = re.compile(r"^T(\w*)$")
 LOCATION_RE = re.compile(r"^(?P<path>[^:]+):(?P<line>\d+)$")
 
 
@@ -24,15 +20,13 @@ class GraphError(ValueError):
     """A safe lookup error for tool callers."""
 
 
-@dataclass(frozen=True)
-class Target:
-    method: sqlite3.Row
-    via: str = ""
-
-
 class Graph:
     def __init__(self, context: Context) -> None:
         self.ctx = context
+
+    def _resolver(self, method: sqlite3.Row) -> Resolver:
+        """The resolver of the language pack that owns the method's file."""
+        return languages.pack_for_lang(self.ctx.file_lang(method["file_id"])).resolver(self.ctx)
 
     # --- entries ------------------------------------------------------------------------------
 
@@ -230,11 +224,12 @@ class Graph:
 
     def children(self, method: sqlite3.Row) -> tuple[list[tuple[str, Target, bool]], list[sqlite3.Row]]:
         if method["kind"] == "rpc":
-            return [("", target, False) for target in self.rpc_implementations(method)], []
+            return [("", target, False) for target in self._resolver(method).rpc_implementations(method)], []
+        resolver = self._resolver(method)
         grouped: dict[int, tuple[list[int], Target, bool]] = {}
         externals = []
         for call in self.ctx.calls(method["id"]):
-            targets = self.resolve(method, call)
+            targets = resolver.resolve(method, call)
             if not targets:
                 externals.append(call)
                 continue
@@ -245,183 +240,6 @@ class Graph:
         children = [(",".join(f"L{n}" for n in call_lines), target, ambiguous)
                     for call_lines, target, ambiguous in grouped.values()]
         return children, externals
-
-    def rpc_implementations(self, rpc: sqlite3.Row) -> list[Target]:
-        service = self.ctx.type_by_id(rpc["type_id"])["name"]
-        targets = []
-        for derived in self.ctx.derived(f"{service}Base"):
-            for method in self.ctx.methods_of(derived["id"], rpc["name"]):
-                targets.append(Target(method, "gRPC server"))
-        return _prefer_non_test(self.ctx, targets)
-
-    # --- resolution ---------------------------------------------------------------------------
-
-    def resolve(self, caller: sqlite3.Row, call: sqlite3.Row) -> list[Target]:
-        name, argc, arg0 = call["name"], call["argc"], call["arg0_type"]
-        caller_type = self.ctx.type_by_id(caller["type_id"])
-        if name in MEDIATOR_CALLS and arg0:
-            handlers = self.ctx.handlers_for(arg0)
-            if handlers:
-                return _prefer_non_test(self.ctx, [Target(h, f"MediatR {arg0}") for h in handlers])
-        receiver = call["receiver"]
-        targets: list[Target] = []
-        if not call["receiver_type"] and receiver in ("", "this"):
-            targets = [Target(m) for m in self._find_in_lineage(self._lineage(caller_type), name, argc)]
-        elif not call["receiver_type"] and receiver == "base":
-            bases = [t for t in self._lineage(caller_type) if t["id"] not in {f["id"] for f in self._family(caller_type)}]
-            targets = [Target(m) for m in self._find_in_lineage(bases, name, argc)]
-        else:
-            for type_name, type_args in self._receiver_types(caller, caller_type, call):
-                targets.extend(self._methods_on(type_name, type_args, name, argc, caller, caller_type))
-        if not targets and receiver not in ("", "this", "base"):
-            extensions = [m for m in self.ctx.extension_methods(name) if _accepts(m, argc + 1 if argc >= 0 else -1)]
-            visible = self._visible(caller["file_id"], caller_type["namespace"])
-            extensions = [m for m in extensions if self.ctx.type_by_id(m["type_id"])["namespace"] in visible] or extensions
-            if 1 <= len(extensions) <= 3:
-                targets = [Target(m, "extension") for m in extensions]
-        unique: dict[int, Target] = {}
-        for target in targets:
-            unique.setdefault(target.method["id"], target)
-        return list(unique.values())
-
-    def _receiver_types(self, caller: sqlite3.Row, caller_type: sqlite3.Row,
-                        call: sqlite3.Row) -> list[tuple[str, str]]:
-        if call["receiver_type"]:
-            return [(call["receiver_type"], "")]
-        receiver = call["receiver"]
-        if receiver == "?":
-            return []
-        segments = receiver.split(".")
-        current = self._member_type(caller_type, segments[0])
-        if current is None:
-            for index in range(len(segments) - 1, -1, -1):
-                if self.ctx.types_named(segments[index]):
-                    current, segments = (segments[index], ""), segments[index:]
-                    break
-            else:
-                return []
-        for segment in segments[1:]:
-            found = None
-            for type_row in self._pick(self.ctx.types_named(current[0]), caller):
-                found = self._member_type(type_row, segment)
-                if found:
-                    break
-            if found is None:
-                if not self.ctx.types_named(segment):
-                    return []
-                found = (segment, "")
-            current = found
-        return [current]
-
-    def _methods_on(self, type_name: str, type_args: str, name: str, argc: int,
-                    caller: sqlite3.Row, caller_type: sqlite3.Row) -> list[Target]:
-        if type_name.endswith("Client") and len(type_name) > len("Client"):
-            rpc_name = name[:-5] if name.endswith("Async") else name
-            rpcs = self.ctx.proto_rpc(type_name[:-6], rpc_name)
-            if rpcs:
-                return [Target(rpc, "gRPC client") for rpc in rpcs]
-        targets = []
-        for type_row in self._pick(self.ctx.types_named(type_name), caller):
-            if type_row["kind"] == "interface":
-                registered = bool(self.ctx.registered_impls(type_row["name"]))
-                via = f"{'DI' if registered else 'impl'} {type_row['name']}"
-                for impl in self._implementations(type_row, type_args, caller):
-                    targets.extend(Target(m, via) for m in self._find_in_lineage(self._lineage(impl), name, argc))
-                continue
-            for method in self._find_in_lineage(self._lineage(type_row), name, argc):
-                if " abstract " in f" {method['signature']} ":
-                    overrides = [Target(m, f"override of {type_row['name']}")
-                                 for derived in self.ctx.derived(type_row["name"])
-                                 for m in self.ctx.methods_of(derived["id"], name) if m["override"]]
-                    targets.extend(overrides or [Target(method)])
-                else:
-                    targets.append(Target(method))
-        return _prefer_non_test(self.ctx, targets)
-
-    def _implementations(self, interface: sqlite3.Row, type_args: str, caller: sqlite3.Row,
-                         depth: int = 0) -> list[sqlite3.Row]:
-        registered = [t for name in self.ctx.registered_impls(interface["name"])
-                      for t in self._pick(self.ctx.types_named(name), caller) if t["kind"] != "interface"]
-        if registered:
-            return registered
-        derived = list(self.ctx.derived(interface["name"]))
-        if type_args:
-            exact = [d for d in derived if d["base_args"] == type_args]
-            generic = [d for d in derived if d["base_args"] and all(
-                GENERIC_PARAM_RE.match(arg) for arg in d["base_args"].split(","))]
-            derived = exact or generic or derived
-        result = [d for d in derived if d["kind"] != "interface"]
-        if depth < 2:
-            for sub in (d for d in derived if d["kind"] == "interface"):
-                result.extend(self._implementations(sub, "", caller, depth + 1))
-        return result
-
-    def _member_type(self, type_row: sqlite3.Row, name: str) -> tuple[str, str] | None:
-        for owner in self._lineage(type_row):
-            rows = self.ctx.members(owner["id"], name)
-            if rows and rows[0]["type_name"]:
-                return rows[0]["type_name"], rows[0]["type_args"] or ""
-        return None
-
-    def _find_in_lineage(self, lineage: list[sqlite3.Row], name: str, argc: int) -> list[sqlite3.Row]:
-        fallback: list[sqlite3.Row] = []
-        for type_row in lineage:
-            found = [m for m in self.ctx.methods_of(type_row["id"], name) if m["kind"] in CALLABLE_KINDS]
-            matched = [m for m in found if _accepts(m, argc)]
-            if matched:
-                return matched
-            if found and not fallback:
-                fallback = found
-        return fallback
-
-    def _family(self, type_row: sqlite3.Row) -> list[sqlite3.Row]:
-        return [t for t in self.ctx.types_named(type_row["name"])
-                if t["namespace"] == type_row["namespace"] and t["kind"] == type_row["kind"]] or [type_row]
-
-    def _lineage(self, type_row: sqlite3.Row) -> list[sqlite3.Row]:
-        key = ("lineage", type_row["id"])
-        cache = self.ctx._cache
-        if key in cache:
-            return cache[key]
-        seen: dict[int, sqlite3.Row] = {}
-        level = self._family(type_row)
-        for _ in range(MAX_BASE_DEPTH):
-            next_level = []
-            for row in level:
-                if row["id"] in seen:
-                    continue
-                seen[row["id"]] = row
-                for base in self.ctx.bases(row["id"]):
-                    for base_row in self._pick(self.ctx.types_named(base["base_simple"]), None, row):
-                        if base_row["kind"] in ("class", "record", "struct") and base_row["id"] not in seen:
-                            next_level.extend(self._family(base_row))
-            if not next_level:
-                break
-            level = next_level
-        cache[key] = list(seen.values())
-        return cache[key]
-
-    def _pick(self, rows: list[sqlite3.Row], caller: sqlite3.Row | None,
-              owner: sqlite3.Row | None = None) -> list[sqlite3.Row]:
-        if len(rows) <= 1:
-            return rows
-        if caller is not None:
-            visible = self._visible(caller["file_id"], self.ctx.type_by_id(caller["type_id"])["namespace"])
-        elif owner is not None:
-            visible = self._visible(owner["file_id"], owner["namespace"])
-        else:
-            return rows
-        preferred = [r for r in rows if r["namespace"] in visible]
-        return preferred or rows
-
-    def _visible(self, file_id: int, namespace: str) -> set[str]:
-        """Namespaces a file can reference without qualification: its usings plus its enclosing namespaces."""
-        key = ("visible", file_id, namespace)
-        cache = self.ctx._cache
-        if key not in cache:
-            parts = namespace.split(".") if namespace else []
-            cache[key] = self.ctx.usings(file_id) | {".".join(parts[:i]) for i in range(1, len(parts) + 1)}
-        return cache[key]
 
 
 def compose_route(type_route: str | None, method_route: str | None, type_name: str, method_name: str) -> str:
@@ -434,17 +252,6 @@ def compose_route(type_route: str | None, method_route: str | None, type_name: s
         route = "/" + "/".join(parts)
     route = re.sub(r"\[controller\]", controller, route, flags=re.IGNORECASE)
     return re.sub(r"\[action\]", method_name, route, flags=re.IGNORECASE)
-
-
-def _accepts(method: sqlite3.Row, argc: int) -> bool:
-    if argc < 0:
-        return True
-    return method["required"] <= argc and (argc <= method["params"] or bool(method["variadic"]))
-
-
-def _prefer_non_test(context: Context, targets: list[Target]) -> list[Target]:
-    production = [t for t in targets if not TEST_PATH_RE.search(context.file_path(t.method["file_id"]))]
-    return production or targets
 
 
 def _public_entry(entry: dict[str, Any], score: float) -> dict[str, Any]:

@@ -1,0 +1,82 @@
+# Tasks: Source intelligence
+
+**Feature**: `001-source-intelligence` | **Branch**: main | **Date**: 2026-12-07
+
+**Format:** `- [ ] Txxx [P] [USn] mô tả + file`. Test được viết trước, ngay trong từng story.
+
+## Phase 1: Setup
+- [x] T001 Init Spec Kit và constitution (gồm Amendment A của rule 1) vào `.specify/memory/constitution.md`. `AGENTS.md` rule 1 được sửa cùng lúc với code fetch (T019), để docs không nói điều code chưa làm
+- [x] T002 [P] Baseline golden `tests/baseline/fixture.txt` (trace, find_entry, outline, search) + `tests/test_baseline.py` để đối chiếu SC-005
+- [ ] T003 [P] Mở rộng `scripts/benchmark.py`: mỗi bước (TTL/fetch, locate, callers, map) được thêm cùng task của tool đó, không thêm trước (tránh code chết)
+
+## Phase 2: Foundational (chặn mọi story)
+- [x] T004 Tạo `languages/base.py` (LanguagePack protocol) và `languages/__init__.py` (REGISTRY, get, detect)
+- [x] T005 Chuyển parser C# sang `languages/csharp/parser.py`, proto sang `languages/proto.py`; `indexer.py` thành dispatcher nhận `languages`
+- [x] T006 Chuyển `resolve/_receiver_types/_methods_on/_implementations` sang `languages/csharp/resolve.py`; `graph.py` gọi `pack.resolver`
+- [x] T007 Pack ghi bảng `entries(method_id, kind, detail)`; `store.entry_rows()` thành truy vấn chung; `HANDLER_BASES` chuyển vào pack C#
+- [x] T008 Schema v2: bảng `entries`, `meta.languages`; bump `SCHEMA_VERSION`/`PARSER_VERSION`. Các cột `files.name/service_id/blob_sha`, `calls_name`, `meta.env/source` thêm cùng phase dùng chúng (tránh cột chết)
+- [x] T009 Config v2 (`path`, `languages`; `url/environments/fetch` thêm ở Phase 3) trong `server.load_projects` (tương thích v1) và `config/projects.example.json`
+- [x] T010 Chạy test cũ và so với baseline T002 (SC-005); chạy benchmark
+- [x] T010a Ponytail review diff Phase 2: gọt protocol và registry ở mức tối thiểu đủ cho 2 pack hiện có, không thêm hook "để dành"; rồi chạy lại test, benchmark, so baseline; ghi `reviews/phase-2.md`
+
+**Checkpoint:** output không đổi, test xanh, ponytail review xong.
+
+## Phase 3: US1 – Code mới nhất theo env/branch (P1) 🎯 MVP
+- [x] T011 [P] [US1] Test `gitobjects`: loose object, pack + OFS/REF delta, đi qua tree (`tests/test_gitobjects.py`)
+- [x] T012 [P] [US1] Test fetch bằng bare remote tạm: commit mới được thấy, TTL không gọi git, `env=prod`, unreachable thì dùng local, URL không lọt vào output (`tests/test_remote.py`)
+- [x] T013 [US1] `gitobjects.py`: resolve ref, đọc commit/tree/blob, pack idx v2, delta
+- [x] T014 [US1] `gitmeta.py` public `locate_git_dirs/read_ref`; `remotesync.remote_name` khớp `url` với `remote.*.url`
+- [x] T015 [US1] `remotesync.py`: TTL trong RAM, `ls-remote`, fetch một branch (argv cố định, hooks tắt, timeout). Không có file lock: git tự khoá ref, fetch lỗi thì dùng ref local
+- [x] T016 [US1] `store.py`: nguồn git-tree, scan incremental theo blob sha, label `origin/<b>`, seed theo env, header `remote`
+- [x] T017 [US1] `server.py`: tham số `env/branch` cho mọi tool có gate, thứ tự ưu tiên ref, đọc nội dung blob trong `read/read_symbol/search`
+- [~] T018 [US1] `fetch.mode` auto/off đã xong. HOÃN: warm-up nền và mode `background` (cần thread hoặc process nền, mà kết nối SQLite chỉ dùng được trong một thread; làm khi có số đo cho thấy cần)
+- [x] T019 [US1] Docs: `ai-context.md` (freshness, label), `tools.md`, `architecture.md`, `development.md` (checklist bảo mật)
+- [x] T019a [US1] Ponytail review diff Phase 3: `gitobjects` chỉ đọc đúng những object type cần, không bọc `subprocess` thêm lớp; rồi chạy lại test và benchmark; ghi `reviews/phase-3.md`
+
+**Checkpoint:** US1 dùng độc lập được; benchmark đạt SC-001 và SC-002; ponytail review xong.
+
+## Phase 4: US2 – Từ lỗi tới method (P1)
+- [ ] T020 [P] [US2] Test parse: stack trace, OTel fields, `File.cs:100`, `File.cs line 100`, `Ns.Class.Method`, async MoveNext, lambda (`tests/test_locate.py`)
+- [ ] T021 [P] [US2] Test map path: path build tới suffix, basename trùng ở 2 service, gom frame framework, input > 20 KB
+- [ ] T022 [US2] `languages/csharp/stacktrace.py`: parser pure, chuẩn hoá tên frame
+- [ ] T023 [US2] `store.py`: query `files_by_name`; `graph.py`: chọn file khớp theo suffix + namespace
+- [ ] T024 [US2] `server.py`: tool `source__locate` (code với dòng `>>`, `service`, `stale`, `framework_frames`)
+- [ ] T025 [US2] Docs `tools.md`; benchmark locate (SC-003)
+- [ ] T025a [US2] Ponytail review diff Phase 4: ít regex nhất có thể, tái dùng `Graph._locate_line` và `SourceReader.read`; ghi `reviews/phase-4.md`
+
+## Phase 5: US3 – Quan hệ hai chiều (P2)
+- [ ] T026 [P] [US3] Test callers: DI, gRPC client→server, MediatR Send→Handle, đệ quy, `affected entries` (`tests/test_index.py`)
+- [ ] T027 [US3] `store.py`: `calls_named`, `calls_mediator`; `graph.py`: `callers()` có memo theo generation
+- [ ] T028 [US3] Tool `source__callers`; cờ `relations` cho `read_symbol`
+- [ ] T029 [US3] Bổ sung `affected_entries` vào `source__locate`
+- [ ] T030 [US3] Docs `tools.md`, `architecture.md`; benchmark callers
+- [ ] T030a [US3] Ponytail review diff Phase 5: `callers` tái dùng `_walk`/`resolve`, không viết walker thứ hai; ghi `reviews/phase-5.md`
+
+## Phase 6: US4 – Bản đồ microservice (P2)
+- [ ] T031 [P] [US4] Fixture 2 `.csproj` (web + lib) và test `map`/`service filter`
+- [ ] T032 [US4] `languages/csharp/csproj.py` (XML an toàn: chặn DTD/entity), walker nhận `.csproj`
+- [ ] T033 [US4] `store.py`: bảng `services/service_refs/service_packages`, gán `files.service_id` theo prefix dài nhất
+- [ ] T034 [US4] Tool `source__map`; `find_entry(service=…)`; thêm `service` vào locate và callers
+- [ ] T035 [US4] Docs `tools.md`, `ai-context.md` (schema); benchmark map
+- [ ] T035a [US4] Ponytail review diff Phase 6: parse csproj bằng `xml.etree` (stdlib), render map bằng format string đơn giản; ghi `reviews/phase-6.md`
+
+## Phase 7: US5 – Khai báo ngôn ngữ và pack mới (P3)
+- [ ] T036 [P] [US5] Test pack giả `.foo` được đăng ký và index; ngôn ngữ lạ thì lỗi; đổi ngôn ngữ thì reset
+- [ ] T037 [US5] Tự detect ngôn ngữ (hiện mặc định là mọi pack đã đăng ký; `check_connection` đã trả `languages`); thêm `environments` ở Phase 3
+- [ ] T038 [US5] `docs/development.md`: mục "Adding a language pack" (protocol, versioning, test bắt buộc, quy tắc pure)
+- [ ] T038a [US5] Ponytail review diff Phase 7; ghi `reviews/phase-7.md`
+
+## Phase 8: Polish
+- [ ] T039 [P] Cập nhật instructions của server (`create_server`) theo workflow mới
+- [ ] T040 [P] Cập nhật README và bảng benchmark trong `development.md`
+- [ ] T041 Chạy `/speckit-analyze` và `/speckit-converge`; kiểm tra `git status --ignored`
+- [ ] T042 Ponytail review toàn bộ feature (mức `ultra`) trên diff tổng: tìm phần trùng lặp giữa các phase và code chết sau refactor; chạy lại test và benchmark lần cuối; ghi `reviews/final.md`
+
+**Dependencies:**
+- Phase 2 chặn tất cả các story.
+- US1 và US2 độc lập với nhau.
+- US3 bổ sung cho US2 (T029).
+- US4 cần T008.
+- US5 cần T004.
+- Các task có [P] trong cùng một phase chạy song song được, vì khác file.
+- MVP gồm Phase 1–3, có thêm Phase 4 thì càng tốt.

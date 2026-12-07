@@ -1,0 +1,36 @@
+"""The contract of a language pack.
+
+A pack turns one file into facts (`parse`, pure: no I/O, no processes, picklable so batches can run in
+worker processes) and resolves calls over those facts at query time (`resolver`).
+"""
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from mcp_read_source.store import Context
+
+
+@dataclass(frozen=True)
+class Target:
+    """A resolved call target; `via` says how it was resolved (`DI IFoo`, `gRPC client`, ...)."""
+    method: sqlite3.Row
+    via: str = ""
+
+
+class Resolver(Protocol):
+    def resolve(self, caller: sqlite3.Row, call: sqlite3.Row) -> list[Target]: ...
+
+    def rpc_implementations(self, rpc: sqlite3.Row) -> list[Target]: ...
+
+
+@dataclass(frozen=True)
+class LanguagePack:
+    name: str
+    suffixes: tuple[str, ...]          # file extensions the pack indexes
+    langs: tuple[str, ...]             # values the pack stores in `files.lang`
+    parse: Callable[[str, bytes], dict[str, Any]]
+    resolver: Callable[[Context], Resolver]

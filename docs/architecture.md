@@ -12,9 +12,13 @@ methods it needs.
 | `server.py` | MCP tool schemas, argument validation, path safety, text search, file reads. `SourceReader` is the facade every tool calls. |
 | `store.py` | The ai-context store. The **only** module that reads or writes `ai-context/`. Owns the gate (`ContextStore.ensure`), the schema, incremental scans, all SQL, the in-memory databases and the per-database file locks. |
 | `crypto.py` | Encryption at rest: DPAPI-wrapped key, AES-256-GCM sealing of database images. Imported only by `store.py`. |
-| `indexer.py` | Turns one file into facts (C# via tree-sitter, `.proto` via regex). Pure functions, safe to run in worker processes. |
-| `graph.py` | Query-time logic over facts: entry points, call resolution, trace trees, outlines, symbol lookup. No SQL. |
+| `languages/` | One pack per language (`base.LanguagePack`, registered in `languages/__init__.py`): `parse` turns one file into facts (C#: tree-sitter; `.proto`: regex), `resolver` resolves calls at query time (C#: MediatR, DI, gRPC, base classes, extension methods). Parsers are pure and safe in worker processes. |
+| `indexer.py` | Dispatches a file to the pack that owns its extension. |
+| `graph.py` | Language-neutral query logic over facts: entry points, trace trees, outlines, symbol lookup; call resolution is delegated to the owning pack's resolver. No SQL. |
 | `gitmeta.py` | Reads the checked-out branch and commit from `.git` files (HEAD, refs, packed-refs, worktrees). Never runs git. |
+| `gitobjects.py` | Reads git objects from files: loose objects, pack index v2, OFS/REF deltas, trees. Read-only, never runs git. |
+| `remotesync.py` | The only module that runs a process: `git ls-remote` and a single-branch `git fetch`, behind a TTL. Also validates branch names and finds the remote by url. |
+| `sources.py` | The two places an index is built from: `WorkTree` (stat) and `GitTree` (a commit's tree, blob shas). |
 | `paths.py` | Shared file-safety rules: skipped directories/files/suffixes, generated-file patterns, the indexing walker. |
 
 ## Request lifecycle
@@ -22,15 +26,17 @@ methods it needs.
 ```
 tool call
   └─ SourceReader._context(alias)                         every tool except check_connection
-       └─ ContextStore.ensure(alias, root)
-            1. gitmeta.read_head(root)        → branch + commit       (file reads, ~1 ms)
+       └─ ContextStore.ensure(alias, root, target)
+            0. target (env/branch/default_env)?  → remotesync: TTL → ls-remote → fetch one branch
+               → ref refs/remotes/<remote>/<branch>, source = GitTree
+            1. gitmeta.read_head(root)        → branch + commit       (file reads, ~1 ms; no target)
             2. load ai-context/<alias>-<branch>.sqlite.enc into memory
                (decrypt only if the file changed; missing → seed from the newest DB of the alias)
             3. stored commit and branch == HEAD?  → return Context, NO scan
                otherwise → lock, incremental scan (stat, sha1, parse changed files),
                            seal with AES-256-GCM, atomic rename
   └─ Graph(context) / Context queries                    resolve, trace, outline, find
-  └─ optional disk read through SourceReader.read()      path-checked, ≤ 200 lines
+  └─ optional read through SourceReader.read()           path-checked, ≤ 200 lines (disk or git blob)
 ```
 
 ## Design decisions
@@ -43,6 +49,8 @@ tool call
 - **One SQLite database per alias and branch**, so switching branches never overwrites another
   branch's index. A new branch is seeded from an existing one, and git checkout only rewrites
   files that differ, so the first scan on a new branch is incremental.
+- **Branches are read from git objects, not checked out.** `env`/`branch` need no working copy of that branch, so
+  production code can be read while the working tree is on another branch.
 - **Commit-based freshness.** If the stored commit equals HEAD, the store is trusted without
   touching the source tree. Uncommitted edits are not indexed until the next commit; reads report
   `stale: true` when the file on disk differs from the index (see [ai-context.md](ai-context.md)).
@@ -54,7 +62,7 @@ tool call
 - **Generated and build output is never indexed** (`bin/`, `obj/`, EF `Migrations/`, `*.Designer.cs`,
   `*.g.cs`). On the reference .NET repository these were 96% of the bytes and never part of an API flow.
 
-## Call resolution (graph.py)
+## Call resolution (languages/csharp/resolve.py)
 
 For each raw call inside a method, in order:
 

@@ -13,6 +13,7 @@ mcp-read-source/
    ├─ <alias>-<branch>.sqlite.enc           e.g. app-release_main.sqlite.enc (AES-256-GCM)
    ├─ <alias>-<branch>.lock                 one writer per database
    ├─ <alias>-detached-<sha7>.sqlite.enc    detached HEAD
+   ├─ <alias>-origin_<branch>.sqlite.enc    a remote branch (label `origin/<branch>`)
    └─ <alias>-nogit.sqlite.enc              root without a .git directory
 ```
 
@@ -54,6 +55,26 @@ Implemented in `crypto.py`; only `store.py` imports it.
 | Another Windows account on the same machine | Yes: DPAPI unwraps the key only for the creating account |
 | Tampering or swapping database files | Yes: AES-GCM authentication and label binding; the file is rebuilt |
 | Code running as the **same** Windows account that deliberately calls this package to decrypt | **No**. Any process that can run as the MCP's account can do what the MCP does. To close this gap, run the MCP under a dedicated Windows account and grant only that account access to `ai-context/` (planned "level B"; no code change needed because DPAPI follows the account). |
+
+## Remote branches
+
+When a tool resolves to a remote branch (`env`, `branch` or `default_env`, see [tools.md](tools.md)), the gate
+first runs `remotesync.RemoteSync.sync`, then indexes `refs/remotes/<remote>/<branch>` instead of `HEAD`:
+
+1. **Remote**: the `remote.<name>.url` in `.git/config` equal to the configured `url` (`origin` when none is
+   configured). Urls are compared without credentials, case and trailing `.git`; they are never returned.
+2. **TTL**: a branch checked within `fetch.min_interval_seconds` (default 60) is not checked again, even if
+   the check failed. No process runs.
+3. **`git ls-remote --heads <remote> refs/heads/<branch>`**: reads one sha, writes nothing. Equal to the local
+   `refs/remotes/<remote>/<branch>` → `up to date`.
+4. **`git fetch`** of that single branch only when the remote is ahead → `fetched`.
+5. Any failure (offline, credentials, timeout) → `unreachable`, and the last fetched commit is used. If the
+   branch was never fetched the tool fails with a safe message. `fetch.mode: "off"` skips steps 2–4.
+
+Then the normal rule below applies with the ref's commit: stored commit equal → no scan; otherwise an
+incremental scan that compares **blob shas** from the commit's tree and parses only changed blobs. Objects are
+read by `gitobjects.py` (loose and packed, nothing is checked out). `files.sha1` is the git blob sha for both
+sources, so a database seeded from another branch or from the working tree stays incremental.
 
 ## Freshness rule (the gate)
 
@@ -98,25 +119,26 @@ Consequences:
 - `Context.shared`: per database and `meta.generation`; holds the entry list. Any scan that changes
   data, by any process, writes a new generation and therefore invalidates it.
 
-## Schema (`SCHEMA_VERSION = "1"`)
+## Schema (`SCHEMA_VERSION = "2"`)
 
 All child tables cascade on delete from `files` (directly or through `types`/`methods`).
 
 | Table | Columns | Notes |
 |---|---|---|
-| `meta` | `key`, `value` | `schema_version`, `parser_version`, `alias`, `branch`, `head_commit`, `generation`, `complete`, `built_at` |
-| `files` | `id`, `path` (relative posix, unique), `size`, `mtime_ns`, `sha1`, `lang`, `line_count` | `lang` is `cs`, `proto` or `unparsed` |
+| `meta` | `key`, `value` | `schema_version`, `parser_version`, `languages` (comma-joined pack names; a different list resets the database), `alias`, `branch`, `head_commit`, `generation`, `complete`, `built_at` |
+| `files` | `id`, `path` (relative posix, unique), `size`, `mtime_ns`, `sha1`, `lang`, `line_count` | `sha1` is the git blob sha (`sha1("blob <size>\0" + content)`); `lang` is `cs`, `proto` or `unparsed` |
 | `usings` | `file_id`, `namespace` | used to prefer visible namespaces when names collide |
 | `types` | `id`, `file_id`, `namespace`, `name`, `kind`, `start_line`, `end_line`, `route` | kinds: `class`, `interface`, `struct`, `record`, `enum`, `proto_service`, `proto_message`, `minimal_api` |
 | `type_bases` | `type_id`, `base_simple`, `base_args` | `IRequestHandler` + `GetQuery,Dto`; `CoreProtoBase` + empty |
 | `members` | `type_id`, `name`, `type_name`, `type_args` | fields, properties, constructor and primary-constructor parameters |
 | `methods` | `id`, `type_id`, `file_id`, `name`, `kind`, `params`, `required`, `variadic`, `extension`, `override`, `signature`, `start_line`, `end_line`, `http_method`, `route` | kinds: `method`, `constructor`, `property` (bodied only), `rpc`, `minimal_api` |
 | `calls` | `method_id`, `line`, `receiver`, `receiver_type`, `name`, `argc`, `arg0_type` | raw, unresolved calls; `receiver_type` is filled when the receiver is a typed local or parameter; `arg0_type` is the type of the first argument when known |
+| `entries` | `method_id`, `kind`, `detail` | entry points declared by the language pack: `http`; `mediatr` (`detail` = `Request,Response` generic args of the handler base); `grpc` (`detail` = service name, a candidate until a proto service declares that rpc) |
 | `registrations` | `file_id`, `line`, `kind`, `service_type`, `impl_type`, `route` | `scoped`/`transient`/`singleton`/`grpc_client`/`map_get`… |
 
-Entry points are derived at query time: methods with `http_method`; `override` methods in types
-deriving `<Service>Base` where a proto service `<Service>` declares that rpc; `Handle` in MediatR
-handler types; minimal API lambdas (`MapGet` etc.).
+Entry points are rows of `entries`, written by the language pack when it parses a file (C#: methods with
+`http_method`, minimal API lambdas, `Handle` in MediatR handler types, `override` methods in types deriving
+`<Service>Base`). The query keeps a `grpc` row only if a proto service `<Service>` declares that rpc.
 
 **Bump `indexer.PARSER_VERSION`** whenever extracted facts change, and `store.SCHEMA_VERSION` when
 tables change. Either mismatch resets the database on the next call.

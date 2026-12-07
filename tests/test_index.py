@@ -175,7 +175,7 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(first["parsed"], 8)
         self.assertTrue((self.context_dir / "shop-feature_x.sqlite.enc").is_file())
 
-        with patch("mcp_read_source.store.iter_index_files", side_effect=AssertionError("walked")), \
+        with patch("mcp_read_source.sources.iter_index_files", side_effect=AssertionError("walked")), \
                 patch("mcp_read_source.indexer.parse_file", side_effect=AssertionError("parsed")):
             cached = self.reader.index("shop")
             self.reader.trace("shop", "AcbController.Get")
@@ -216,7 +216,7 @@ class IndexTest(unittest.TestCase):
         self.reader.index("shop")
         service = self.root / "src/Services/AcbService.cs"
         service.write_text("// edited\n" + service.read_text(encoding="utf-8"), encoding="utf-8")
-        with patch("mcp_read_source.store.iter_index_files", side_effect=AssertionError("walked")):
+        with patch("mcp_read_source.sources.iter_index_files", side_effect=AssertionError("walked")):
             symbol = self.reader.read_symbol("shop", "AcbService.GetAsync")
             outline = self.reader.outline("shop", "src/Services/AcbService.cs")
         self.assertTrue(symbol["stale"])

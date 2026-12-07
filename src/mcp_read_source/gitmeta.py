@@ -25,7 +25,7 @@ class HeadInfo:
 
 def read_head(root: Path) -> HeadInfo:
     try:
-        located = _locate_git_dirs(root)
+        located = locate_git_dirs(root)
         if located is None:
             return HeadInfo(None, None)
         git_dir, common_dir = located
@@ -33,13 +33,13 @@ def read_head(root: Path) -> HeadInfo:
         if head.startswith("ref:"):
             ref = head[4:].strip()
             branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
-            return HeadInfo(branch, _read_ref(git_dir, common_dir, ref))
+            return HeadInfo(branch, read_ref(git_dir, common_dir, ref))
         return HeadInfo(None, head if SHA_RE.fullmatch(head) else None)
     except (OSError, UnicodeDecodeError):
         return HeadInfo(None, None)
 
 
-def _locate_git_dirs(root: Path) -> tuple[Path, Path] | None:
+def locate_git_dirs(root: Path) -> tuple[Path, Path] | None:
     for candidate in (root, *root.parents):
         dot_git = candidate / ".git"
         if dot_git.is_dir():
@@ -57,7 +57,7 @@ def _locate_git_dirs(root: Path) -> tuple[Path, Path] | None:
     return None
 
 
-def _read_ref(git_dir: Path, common_dir: Path, ref: str) -> str | None:
+def read_ref(git_dir: Path, common_dir: Path, ref: str) -> str | None:
     if ".." in Path(ref).parts:
         return None
     for base in (git_dir, common_dir):

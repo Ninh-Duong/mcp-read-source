@@ -11,15 +11,31 @@ uv run --locked python -m unittest discover tests     # required before reportin
 ```
 
 Register projects in `config/private/projects.json` (copy `config/projects.example.json`). Agents
-never open that file; ask the user to add aliases.
+never open that file; ask the user to add aliases. Version 2 of the file also accepts an object per alias; without `languages` every registered pack is used:
+
+```json
+{ "version": 2, "projects": { "wec-be": {
+  "path": "D:\\Visual Studio\\wec.be", "url": "https://<git-host>/<org>/wec.be.git", "languages": ["csharp"],
+  "environments": { "prod": "release/eagers", "stg": "release/staging", "dev": "release/ss" },
+  "default_env": "dev", "fetch": { "mode": "auto", "min_interval_seconds": 60, "timeout_seconds": 30 } } } }
+```
+
+`url` selects which remote of the repository to fetch from (it must equal a `remote.<name>.url`). Git must be able
+to authenticate without prompting (credential helper or ssh agent). `fetch.mode` is `auto` or `off`. The git
+config of a registered repository is trusted like your own: a hostile `.git/config` could run commands during
+`git fetch` (for example through `core.sshCommand`), so register only repositories you trust.
 
 ## Benchmark
 
-Run after any change to `indexer.py`, `store.py`, `graph.py` or `paths.py`, and report the numbers:
+Run after any change to `indexer.py`, `store.py`, `graph.py`, `paths.py`, `sources.py`, `gitobjects.py`,
+`remotesync.py` or `languages/`, and report the numbers:
 
 ```powershell
 uv run --locked python scripts/benchmark.py <repository-root> --query <word>
+uv run --locked python scripts/benchmark.py <repository-root> --query <word> --branch <remote branch>
 ```
+
+The second form builds from git objects with fetching off; add `--fetch` only to measure against the real remote.
 
 It indexes into a temporary directory and prints timings only. Targets and the latest results on the
 reference repository (a .NET monorepo, about 6,900 indexed C#/proto files, 17 MB):
@@ -35,6 +51,10 @@ reference repository (a .NET monorepo, about 6,900 indexed C#/proto files, 17 MB
 | `trace` | ≤ 100 ms | 5.3 ms |
 | `search`, symbol mode | ≤ 100 ms | 7.7 ms |
 | `search`, text fallback | best effort | 0.84 s |
+| First build from git objects (`--branch`, 7,318 files) | ≤ 15 s | 4.2 s (2026-12-07) |
+| Gate, remote branch, TTL hit or fetch off | ≤ 5 ms | 1.4 ms (2026-12-07) |
+| Forced rescan from git objects | ≤ 1 s | 0.05 s (2026-12-07) |
+| `ls-remote` when nothing is new | ≤ 1 s (network) | not measured against the real remote |
 | Encrypted database size | — | 15 MB |
 
 ## Conventions
@@ -60,7 +80,9 @@ reference repository (a .NET monorepo, about 6,900 indexed C#/proto files, 17 MB
 
 ## Security checklist
 
-- [ ] No new write location besides `ai-context/` through `store.py`; no process execution against source roots.
+- [ ] No new write location besides `ai-context/` through `store.py`; no process execution against source roots
+      other than the two commands of `remotesync.py` (fixed argv, hooks off, no prompts, timeout, branch and remote
+      names validated, urls and git stderr never returned or logged).
 - [ ] Nothing derived from source code is written to disk unencrypted (no temp databases, no debug dumps).
 - [ ] New local-data paths are gitignored; `git status --ignored` shows them as ignored.
 - [ ] Every new path argument goes through `_safe_relative` / `SourceReader.read` checks.
