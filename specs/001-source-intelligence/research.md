@@ -10,5 +10,5 @@
 | R4 | Render docs khi được gọi, lấy từ index | Không bao giờ cũ; không có plaintext (rule 2) | File `.md` dựng sẵn |
 | R5 | Callers dùng `calls(name)` index rồi `resolve()` từng lời gọi ứng viên | Giữ nguyên tắc "không lưu edge"; mỗi lần query vài ms | Lưu edge (phải rebuild toàn bộ khi một file đổi) |
 | R6 | Map path build theo suffix segment dài nhất, sau đó xét namespace | Path build (`/app/src`, `C:\agent\_work`) không bao giờ khớp path local | So đúng nguyên path |
-| R7 | `fetch.mode=background` và warm-up nền: hoãn | Cần thread/process nền; `sqlite3` in-memory chỉ dùng được trong thread tạo ra nó. Làm khi benchmark thật cho thấy fetch đồng bộ là vấn đề | — |
+| R7 | `fetch.mode=background` và warm-up nền: bỏ (T048) | Cần thread/process nền; `sqlite3` in-memory chỉ dùng được trong thread tạo ra nó. Mở lại chỉ khi T045 đo fetch thật vượt SC-002 | — |
 

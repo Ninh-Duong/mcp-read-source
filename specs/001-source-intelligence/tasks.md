@@ -29,7 +29,7 @@
 - [x] T015 [US1] `remotesync.py`: TTL trong RAM, `ls-remote`, fetch một branch (argv cố định, hooks tắt, timeout). Không có file lock: git tự khoá ref, fetch lỗi thì dùng ref local
 - [x] T016 [US1] `store.py`: nguồn git-tree, scan incremental theo blob sha, label `origin/<b>`, seed theo env, header `remote`
 - [x] T017 [US1] `server.py`: tham số `env/branch` cho mọi tool có gate, thứ tự ưu tiên ref, đọc nội dung blob trong `read/read_symbol/search`
-- [~] T018 [US1] `fetch.mode` auto/off đã xong. HOÃN: warm-up nền và mode `background` (cần thread hoặc process nền, mà kết nối SQLite chỉ dùng được trong một thread; làm khi có số đo cho thấy cần)
+- [~] T018 [US1] `fetch.mode` auto/off đã xong. BỎ (T048): warm-up nền và mode `background` (cần thread nền, mà kết nối SQLite chỉ dùng được trong một thread; không có số đo cho thấy cần)
 - [x] T019 [US1] Docs: `ai-context.md` (freshness, label), `tools.md`, `architecture.md`, `development.md` (checklist bảo mật)
 - [x] T019a [US1] Ponytail review diff Phase 3: `gitobjects` chỉ đọc đúng những object type cần, không bọc `subprocess` thêm lớp; rồi chạy lại test và benchmark; ghi `reviews/phase-3.md`
 
@@ -87,4 +87,4 @@
 - [ ] T045 Measure "new remote commit visible within 5 s" against the real remote (`scripts/benchmark.py <root> --branch <branch> --fetch`; needs the user's git credentials) and record the numbers in `docs/development.md` per SC-002 (partial)
 - [x] T046 [P] Add a nested-`.csproj` case to `tests/test_map.py` (a project inside another project's directory: the nearest directory owns the file) per edge case ".csproj lồng thư mục" (partial)
 - [x] T047 [P] Assert that `source__callers` and `source__read_symbol(relations=true)` output contains no absolute root, url or temp path (`tests/test_callers.py`) per FR-011 / SC-006 (partial)
-- [ ] T048 Decide FR-012 (background warm-up and `fetch.mode=background`): implement it only if a real-remote measurement from T045 shows the first call is too slow, otherwise remove FR-012 from `spec.md` and the `background` mention from `research.md` R7 per FR-012 (missing)
+- [x] T048 Decide FR-012 (background warm-up and `fetch.mode=background`): removed. The persisted index makes a restart cost ~0.1 s and the full build happens once per branch, so warm-up would hide only one network round trip per process; reopen as a new requirement if the real-remote numbers from T045 exceed SC-002 (missing)

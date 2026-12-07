@@ -85,7 +85,7 @@ tool có thể outline được file đó.
   `default_env`, `fetch{mode, min_interval_seconds, timeout_seconds}`. Config v1 vẫn hợp lệ.
 - **FR-002:** Chọn ref theo thứ tự `branch` > `env` > `default_env` > working copy.
 - **FR-003:** Freshness của remote theo các lớp TTL → `ls-remote` → fetch một branch. Chỉ fetch khi sha remote
-  khác sha local. `fetch.mode` là `auto` hoặc `off` (`background` hoãn).
+  khác sha local. `fetch.mode` là `auto` hoặc `off`.
 - **FR-004:** Index và đọc nội dung của branch không checkout trực tiếp từ git objects, không ghi ra working tree.
 - **FR-005:** Khi fetch lỗi thì dùng ref local, tool không fail.
 - **FR-006:** Mỗi kết quả có header gồm `env`, `branch`, `commit`, trạng thái `remote`.
@@ -94,7 +94,7 @@ tool có thể outline được file đó.
 - **FR-009:** `source__map` gom theo `.csproj`, đếm entry theo loại, liệt kê phụ thuộc.
 - **FR-010:** Language pack là plugin: pure, picklable, không I/O, không spawn process.
 - **FR-011:** Output, lỗi và log không bao giờ chứa path tuyệt đối, URL, credential hay khoá.
-- **FR-012:** (hoãn) Warm-up nền khi khởi động: fetch và index `default_env`. Hiện lần gọi đầu tiên trả chi phí fetch + build.
+- **FR-012:** (bỏ, T048) Warm-up nền khi khởi động và `fetch.mode=background`. Index đã lưu mã hoá nên khởi động lại chỉ tốn ~0,1 s giải mã; build đầy đủ (3,5 đến 6,7 s) chỉ xảy ra một lần cho mỗi branch; sau fetch chỉ quét incremental (~0,15 s). Warm-up chỉ che được chi phí mạng của lần gọi đầu mỗi process, và đòi thread nền trong khi kết nối SQLite chỉ dùng được ở một thread. Mở lại nếu số đo T045 cho thấy fetch thật vượt SC-002.
 
 ## Success Criteria
 - **SC-001:** Gọi lặp lại trong TTL: gate ≤ 5 ms.

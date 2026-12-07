@@ -19,7 +19,7 @@ Deliberately not built (YAGNI, each recorded in tasks/spec)
   stored edges, pre-rendered docs.
 
 Left open on purpose (appended by converge, Phase 9): T043 (Amendment A vs the code: lock and argv), T044 (hub methods
-and SC-003; closed afterwards, see `phase-9.md`), T045 (real-remote measurement), T048 (FR-012).
+and SC-003; closed afterwards, see `phase-9.md`), T045 (real-remote measurement), T048 (FR-012; closed afterwards by removing FR-012).
 
 Result: 68 tests pass (1 skipped). Final benchmark on the reference repository (machine busier than earlier runs): TTL-hit
 gate 0.6 ms, `find_entry` 3.5 ms, `trace` 0.5 ms, `locate` 3.7 ms, `callers` 3.6 ms, `map` 1.0 / 0.5 ms; first build 6.5 s,
