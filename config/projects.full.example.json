@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "projects": {
+    "example-service": {
+      "path": "../../example-service",
+      "languages": ["csharp"],
+      "url": "https://git.example.com/org/example-service.git",
+      "environments": { "prod": "release/production", "stg": "release/staging", "dev": "develop" },
+      "default_env": "dev",
+      "fetch": { "mode": "auto", "min_interval_seconds": 60, "timeout_seconds": 30 }
+    },
+    "example-local": {
+      "path": "../../example-local"
+    }
+  }
+}
