@@ -185,7 +185,7 @@ class RemoteBranchTest(unittest.TestCase):
 
         reader = self.reader()
         for kwargs, error, message in (
-            ({"env": "qa"}, SourceReadError, "Unknown environment"),
+            ({"env": "qa"}, SourceReadError, "Unknown environment for shop; declared: "),
             ({"env": ["dev"]}, SourceReadError, "env must be a string"),
             ({"branch": "-x"}, SourceReadError, "not a valid branch name"),
             ({"branch": "a..b"}, SourceReadError, "not a valid branch name"),

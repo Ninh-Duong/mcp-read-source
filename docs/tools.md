@@ -72,7 +72,7 @@ AcbController.Get  src/Api/AcbController.cs:12-18
 ## Errors
 
 Errors are returned with `isError` and a short message that never contains absolute paths, e.g.
-`Unknown project alias`, `File is not indexed`, `Several methods match: A.B @ src/a.cs:10; …`, `Unknown environment`, `branch is not a valid branch name`,
+`Unknown project alias`, `File is not indexed`, `Several methods match: A.B @ src/a.cs:10; …`, `Unknown environment for <alias>; declared: …`, `branch is not a valid branch name`,
 `No application frame in input`, `Branch not found on remote`, `Branch is not fetched and the remote was not reached`,
 `The configured url matches no remote of the repository`, `Remote branches need a git repository`,
 `path must remain inside the registered project`. Unexpected failures return

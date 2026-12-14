@@ -367,7 +367,8 @@ class SourceReader:
         if name is None:
             return None
         if name not in config.environments:
-            raise SourceReadError("Unknown environment")
+            declared = ", ".join(sorted(config.environments)) or "none: add `environments` to this project's config"
+            raise SourceReadError(f"Unknown environment for {project}; declared: {declared}")
         return BranchRef(config.environments[name], config, name)
 
     def _status_line(self, context: Context) -> str:
