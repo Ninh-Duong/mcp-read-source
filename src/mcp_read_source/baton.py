@@ -179,8 +179,7 @@ MEANINGS: dict[str, dict[str, Any]] = {
                 "project"
             ]
         },
-        "unlocks": "file_path",
-        "legacy_parser": "callers_tree"
+        "unlocks": "file_path"
     }
 }
 
