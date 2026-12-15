@@ -1,7 +1,7 @@
 # Tools
 
 Every tool is read-only (`readOnlyHint`), rejects unknown arguments, and identifies projects by
-alias. Every tool except `source__check_connection` runs the ai-context gate first (see
+alias. Every tool except `source__check_connection` and the `baton_*` tools runs the ai-context gate first (see
 [ai-context.md](ai-context.md)); "scans" below means "may run the incremental scan when the commit
 changed".
 
@@ -77,3 +77,16 @@ Errors are returned with `isError` and a short message that never contains absol
 `The configured url matches no remote of the repository`, `Remote branches need a git repository`,
 `path must remain inside the registered project`. Unexpected failures return
 `Source read failed (<ExceptionType>)`.
+
+## batonworks envelope and tools
+
+Every result also carries the [batonworks result envelope](../../batonworks/docs/child-protocol.md) in
+`structuredContent`; the text is unchanged. `status` is `ok`, `partial` (the result says `truncated`, or a tree says
+`TRUNCATED`) or `error` with `error.kind` (`not_configured`, `not_found`, `upstream`, else `invalid_input` for a bad
+argument; `src/mcp_read_source/baton.py`). Tools whose manifest declares `file` evidence list the files they name, as
+`{"id": "F1", "type": "file", "ref": "<alias>:<relative path>[:start[-end]]"}` (at most 50).
+
+`baton_describe` (the manifest `MEANINGS`), `baton_health` (`check`; group `source_projects`: `local` when a project
+is registered, else `unset`; it reads no source root) and `baton_fetch` (always `not_found`: pages use `start_line`
+and `limit`) are for batonworks only; they skip the gate and batonworks hides them from agents. A new, renamed or
+re-kinded tool updates `MEANINGS` in the same change.
