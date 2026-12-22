@@ -13,7 +13,7 @@ from mcp.server import Server, ServerRequestContext
 from mcp.server.stdio import stdio_server
 from mcp.types import CallToolRequestParams, CallToolResult, ListToolsResult, PaginatedRequestParams, TextContent, Tool
 
-from mcp_read_source import languages
+from mcp_read_source import baton, languages
 from mcp_read_source.graph import DEFAULT_CALLERS_DEPTH, Graph, GraphError
 from mcp_read_source.paths import MAX_FILE_BYTES, SKIP_DIRS, is_generated, is_skipped_path
 from mcp_read_source.remotesync import FETCH_MODES, BranchRef, RemoteConfig, valid_branch
@@ -664,11 +664,13 @@ TOOLS = [
 
 def create_server(reader: SourceReader) -> Server:
     async def list_tools(_ctx: ServerRequestContext, _params: PaginatedRequestParams | None) -> ListToolsResult:
-        return ListToolsResult(tools=TOOLS)
+        return ListToolsResult(tools=[*TOOLS, *baton.TOOLS])
 
     async def call_tool(_ctx: ServerRequestContext, params: CallToolRequestParams) -> CallToolResult:
         arguments = params.arguments or {}
         ref = {"env": arguments.get("env"), "branch": arguments.get("branch")}
+        if params.name in baton.NAMES:
+            return baton.call(params.name, arguments, reader.projects)
         try:
             if params.name == "source__check_connection":
                 result: Any = reader.check_connection()
@@ -714,13 +716,11 @@ def create_server(reader: SourceReader) -> Server:
             else:
                 return CallToolResult(content=[TextContent(type="text", text="Unknown source tool")], is_error=True)
             text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
-            return CallToolResult(content=[TextContent(type="text", text=text)])
+            return baton.success(params.name, arguments, result, text)
         except (SourceReadError, GraphError, ContextError) as exc:
-            return CallToolResult(content=[TextContent(type="text", text=str(exc))], is_error=True)
+            return baton.failure(str(exc), "upstream" if isinstance(exc, ContextError) else "invalid_input")
         except Exception as exc:
-            return CallToolResult(
-                content=[TextContent(type="text", text=f"Source read failed ({type(exc).__name__})")], is_error=True,
-            )
+            return baton.failure(f"Source read failed ({type(exc).__name__})", "upstream")
 
     return Server(
         "mcp-read-source",

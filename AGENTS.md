@@ -23,7 +23,8 @@ Read this file first, then the doc for the area you are changing:
 3. **ai-context is readable only through the MCP tools.** Only `store.py` imports `crypto.py`.
    Agents must not open, copy, decrypt or import `store`/`crypto` to read ai-context or `.key`
    outside a tool call, and must not move them off this machine.
-4. **Every tool except `source__check_connection` goes through the ai-context gate first**
+4. **Every tool except `source__check_connection` and the batonworks `baton_*` tools (`baton.py`; they read only
+   the project config) goes through the ai-context gate first**
    (`SourceReader._context()` → `ContextStore.ensure()`). Never walk or parse a source tree outside
    the gate, and never add a second freshness check.
 5. Use aliases and relative paths in returned data, errors and logs. Never return, print or log
