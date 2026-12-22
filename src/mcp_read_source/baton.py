@@ -26,6 +26,7 @@ MEANINGS: dict[str, dict[str, Any]] = {
         "kind": "list",
         "capability": "code.index",
         "entities": {
+            "env": "branch",
             "project": "project"
         },
         "scope": {
@@ -41,6 +42,7 @@ MEANINGS: dict[str, dict[str, Any]] = {
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project"
         },
         "scope": {
@@ -59,6 +61,7 @@ MEANINGS: dict[str, dict[str, Any]] = {
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project"
         },
         "scope": {
@@ -74,6 +77,7 @@ MEANINGS: dict[str, dict[str, Any]] = {
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project",
             "path": "file_path"
         },
@@ -91,6 +95,7 @@ MEANINGS: dict[str, dict[str, Any]] = {
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project"
         },
         "scope": {
@@ -106,6 +111,7 @@ MEANINGS: dict[str, dict[str, Any]] = {
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project",
             "glob": "glob"
         },
@@ -128,6 +134,7 @@ MEANINGS: dict[str, dict[str, Any]] = {
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project",
             "path": "file_path"
         },
@@ -142,6 +149,7 @@ MEANINGS: dict[str, dict[str, Any]] = {
         "kind": "list",
         "capability": "code.map",
         "entities": {
+            "env": "branch",
             "project": "project"
         },
         "scope": {
@@ -157,6 +165,7 @@ MEANINGS: dict[str, dict[str, Any]] = {
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project"
         },
         "scope": {
@@ -172,6 +181,7 @@ MEANINGS: dict[str, dict[str, Any]] = {
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project"
         },
         "scope": {

@@ -89,4 +89,5 @@ argument; `src/mcp_read_source/baton.py`). Tools whose manifest declares `file` 
 `baton_describe` (the manifest `MEANINGS`), `baton_health` (`check`; group `source_projects`: `local` when a project
 is registered, else `unset`; it reads no source root) and `baton_fetch` (always `not_found`: pages use `start_line`
 and `limit`) are for batonworks only; they skip the gate and batonworks hides them from agents. A new, renamed or
-re-kinded tool updates `MEANINGS` in the same change.
+re-kinded tool updates `MEANINGS` in the same change. Every tool that takes `env` declares it as the `branch` entity:
+it picks a git branch, so batonworks lets a call name any environment its project allows, not only the plan's.

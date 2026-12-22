@@ -43,6 +43,16 @@ class BatonProtocolTest(unittest.TestCase):
         for name, meaning in baton.MEANINGS.items():
             self.assertEqual(tools[name].annotations.read_only_hint, "writes" not in meaning, name)
 
+    def test_every_env_argument_is_declared_as_a_branch(self) -> None:
+        """`env` picks a git branch, so batonworks lets a review read another declared environment of the project."""
+        from mcp_read_source import baton
+
+        tools, _ = self.calls()
+        with_env = [name for name, tool in tools.items() if "env" in (tool.input_schema or {}).get("properties", {})]
+        self.assertTrue(with_env)
+        for name in with_env:
+            self.assertEqual(baton.MEANINGS[name]["entities"].get("env"), "branch", name)
+
     def test_reads_carry_file_evidence_and_errors_their_kind(self) -> None:
         _, (search, callers, unknown, missing, page) = self.calls(
             ("source__search", {"project": "shop", "query": "Load", "mode": "text"}),
