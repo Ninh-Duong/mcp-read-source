@@ -88,5 +88,7 @@ argument; `src/mcp_read_source/baton.py`). Tools whose manifest declares `file` 
 
 `baton_describe` (the manifest `MEANINGS`), `baton_health` (`check`; group `source_projects`: `local` when a project
 is registered, else `unset`; it reads no source root) and `baton_fetch` (always `not_found`: pages use `start_line`
-and `limit`) are for batonworks only; they skip the gate and batonworks hides them from agents. A new, renamed or
-re-kinded tool updates `MEANINGS` in the same change.
+and `limit`) are for batonworks only; they skip the gate and batonworks hides them from agents. The manifest declares
+protocol `1.1`: every tool has `access: read`, and the `env` argument is the entity `branch`, because it picks a git
+branch, not a data environment. A new or renamed tool, or one whose kind, access or `env` argument changes, updates
+`MEANINGS` in the same change.

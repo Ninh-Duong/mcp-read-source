@@ -43,6 +43,14 @@ class BatonProtocolTest(unittest.TestCase):
         for name, meaning in baton.MEANINGS.items():
             self.assertEqual(tools[name].annotations.read_only_hint, "writes" not in meaning, name)
 
+    def test_every_tool_declares_its_access_and_env_picks_a_branch(self) -> None:
+        tools, (described,) = self.calls(("baton_describe", {}))
+        self.assertEqual(described.structured_content["protocol"], "1.1")
+        for name, meaning in described.structured_content["tools"].items():
+            self.assertEqual(meaning.get("access"), "read", name)
+            takes_env = "env" in tools[name].input_schema["properties"]
+            self.assertEqual(meaning.get("entities", {}).get("env"), "branch" if takes_env else None, name)
+
     def test_reads_carry_file_evidence_and_errors_their_kind(self) -> None:
         _, (search, callers, unknown, missing, page) = self.calls(
             ("source__search", {"project": "shop", "query": "Load", "mode": "text"}),

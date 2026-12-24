@@ -2,7 +2,7 @@
 the Hub calls. `baton_describe` returns the manifest (what each tool means), `baton_health` the settings report,
 `baton_fetch` the next page of a cut result. They read no source and no ai-context, so they skip the gate.
 
-When a tool is added, renamed or changes kind, update MEANINGS in the same change (batonworks checks it with
+When a tool is added, renamed or changes kind or access, update MEANINGS in the same change (batonworks checks it with
 scripts/check_child.py). Evidence refs are `<project>:<relative path>[:start[-end]]`, never absolute paths.
 """
 from __future__ import annotations
@@ -16,16 +16,19 @@ from mcp.types import CallToolResult, TextContent, Tool
 RESULT = "batonworks.result/v1"
 MAX_EVIDENCE = 50
 
-# What each tool means to the Hub: kind, capability, entities, scope, evidence, unlocks and writes.
+# What each tool means to the Hub: kind, access, capability, entities, scope, evidence, unlocks and writes.
 MEANINGS: dict[str, dict[str, Any]] = {
     "source__check_connection": {
         "kind": "check",
+        "access": "read",
         "capability": "code.check"
     },
     "source__index": {
         "kind": "list",
+        "access": "read",
         "capability": "code.index",
         "entities": {
+            "env": "branch",
             "project": "project"
         },
         "scope": {
@@ -36,11 +39,13 @@ MEANINGS: dict[str, dict[str, Any]] = {
     },
     "source__find_entry": {
         "kind": "search",
+        "access": "read",
         "capability": "code.find_entry",
         "evidence": [
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project"
         },
         "scope": {
@@ -54,11 +59,13 @@ MEANINGS: dict[str, dict[str, Any]] = {
     },
     "source__trace": {
         "kind": "read",
+        "access": "read",
         "capability": "code.trace",
         "evidence": [
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project"
         },
         "scope": {
@@ -69,11 +76,13 @@ MEANINGS: dict[str, dict[str, Any]] = {
     },
     "source__outline": {
         "kind": "read",
+        "access": "read",
         "capability": "code.outline",
         "evidence": [
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project",
             "path": "file_path"
         },
@@ -86,11 +95,13 @@ MEANINGS: dict[str, dict[str, Any]] = {
     },
     "source__read_symbol": {
         "kind": "read",
+        "access": "read",
         "capability": "code.read_symbol",
         "evidence": [
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project"
         },
         "scope": {
@@ -101,11 +112,13 @@ MEANINGS: dict[str, dict[str, Any]] = {
     },
     "source__search": {
         "kind": "search",
+        "access": "read",
         "capability": "code.search",
         "evidence": [
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project",
             "glob": "glob"
         },
@@ -123,11 +136,13 @@ MEANINGS: dict[str, dict[str, Any]] = {
     },
     "source__read": {
         "kind": "read",
+        "access": "read",
         "capability": "code.read",
         "evidence": [
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project",
             "path": "file_path"
         },
@@ -140,8 +155,10 @@ MEANINGS: dict[str, dict[str, Any]] = {
     },
     "source__map": {
         "kind": "list",
+        "access": "read",
         "capability": "code.map",
         "entities": {
+            "env": "branch",
             "project": "project"
         },
         "scope": {
@@ -152,11 +169,13 @@ MEANINGS: dict[str, dict[str, Any]] = {
     },
     "source__locate": {
         "kind": "search",
+        "access": "read",
         "capability": "code.locate",
         "evidence": [
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project"
         },
         "scope": {
@@ -167,11 +186,13 @@ MEANINGS: dict[str, dict[str, Any]] = {
     },
     "source__callers": {
         "kind": "read",
+        "access": "read",
         "capability": "code.callers",
         "evidence": [
             "file"
         ],
         "entities": {
+            "env": "branch",
             "project": "project"
         },
         "scope": {
@@ -262,7 +283,7 @@ TOOLS = [
 
 def call(name: str, arguments: dict[str, Any], projects: dict[str, Any]) -> CallToolResult:
     if name == "baton_describe":
-        return structured({"schema": "batonworks.describe/v1", "protocol": "1.0", "domain": "source", "tools": MEANINGS})
+        return structured({"schema": "batonworks.describe/v1", "protocol": "1.1", "domain": "source", "tools": MEANINGS})
     if name == "baton_health":
         return structured(health(projects))
     ref = str(arguments.get("ref", ""))[:64]
