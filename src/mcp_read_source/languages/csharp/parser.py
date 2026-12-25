@@ -26,6 +26,15 @@ TYPE_KINDS = {
     "class_declaration": "class", "interface_declaration": "interface", "struct_declaration": "struct",
     "record_declaration": "record", "record_struct_declaration": "record", "enum_declaration": "enum",
 }
+HTTP_CALLS = {name: verb for verb, names in {
+    "GET": "GetAsync GetStringAsync GetStreamAsync GetByteArrayAsync GetFromJsonAsync GetFromJsonAsAsyncEnumerable",
+    "POST": "PostAsync PostAsJsonAsync", "PUT": "PutAsync PutAsJsonAsync", "PATCH": "PatchAsync PatchAsJsonAsync",
+    "DELETE": "DeleteAsync DeleteFromJsonAsync",
+}.items() for name in names.split()}
+# Messaging is recognised by its shape, not by library: a sending verb with a typed message on one side, a class that
+# implements a generic interface and takes that message on the other.
+_SEND = re.compile(r"(Publish|Send|Produce|Enqueue|Dispatch|Raise|Emit|Request|GetResponse|Schedule)([A-Z]\w*)?")
+_CONSUMER_NAME = re.compile(r"Consum|Handle|Subscri|Listen|Receiv|StartedBy")
 HANDLER_BASES = ("IRequestHandler", "INotificationHandler", "IStreamRequestHandler")
 MAX_RECEIVER = 120
 MAX_SIGNATURE = 300
@@ -46,6 +55,10 @@ _VALUE_PARENTS = {
     "lambda_expression", "switch_statement", "switch_expression", "is_pattern_expression", "element_access_expression",
     "conditional_access_expression", "member_access_expression", "initializer_expression",
 }
+_STRING_QUERY = Query(_LANGUAGE, """
+(variable_declarator name: (identifier) @name
+  [(string_literal) (verbatim_string_literal) (interpolated_string_expression) (binary_expression)] @value)
+""")
 _LOCAL_QUERY = Query(_LANGUAGE, """
 (local_declaration_statement (variable_declaration type: (_) @type (variable_declarator name: (identifier) @name)))
 (foreach_statement type: (_) @type left: (identifier) @name)
@@ -84,7 +97,27 @@ def _mark_entries(facts: dict[str, Any]) -> None:
                 entries += [("mediatr", args) for args in handler_args]
             if method["override"]:
                 entries += [("grpc", service) for service in services]
+            entries += _message_entries(record, method)
             method["entries"] = entries
+
+
+def _message_entries(record: dict, method: dict) -> list[tuple[str, str]]:
+    """`message` when the interface is named like a consumer; `message?` when only the shape fits (one method that takes
+    the type and returns nothing), which counts only if something sends that type (checked at query time)."""
+    takes = method.pop("_takes", ())
+    if record["kind"] == "interface" or method["kind"] != "method":
+        return []
+    entries = []
+    for base, args in record["bases"]:
+        message = args.split(",")[0]
+        if not re.match(r"I[A-Z]", base) or base in HANDLER_BASES or not message or message not in takes:
+            continue
+        if _CONSUMER_NAME.search(base):
+            entries.append(("message", message))
+        elif method["signature"].partition("(")[0].split()[-2:-1] in (["void"], ["Task"], ["ValueTask"]) \
+                and sum(message in re.findall(r"\w+", m["signature"].partition("(")[2]) for m in record["methods"]) == 1:
+            entries.append(("message?", message))
+    return entries
 
 
 def _collect_declarations(node: Node, namespace: str, owner: dict | None, facts: dict, methods: list) -> None:
@@ -168,6 +201,7 @@ def _collect_member(node: Node, owner: dict, methods: list) -> None:
         "start": node.start_point[0] + 1, "end": node.end_point[0] + 1,
         "http": attributes.get("http"), "route": attributes.get("http_route") or attributes.get("route"),
         "locals": {p[0]: p[1] for p in params if p[1]}, "calls": [],
+        "_takes": {name for p in params for name in (p[1], *p[2].split(","))},
         "_range": (node.start_byte, node.end_byte),
     }
     if method["http"] is None and attributes.get("route") is not None:
@@ -196,6 +230,10 @@ def _collect_bodies(root: Node, facts: dict, methods: list) -> None:
             owner = _owner(methods, starts, name_node.start_byte)
             if owner is not None and type_name and type_name != "var":
                 owner["locals"].setdefault(_text(name_node), type_name)
+    strings: dict[tuple[int | None, str], Node] = {}  # text of locals (per method) and of fields of the file
+    for _pattern, match in QueryCursor(_STRING_QUERY).matches(root):
+        owner = _owner(methods, starts, match["name"][0].start_byte)
+        strings.setdefault((id(owner) if owner else None, _text(match["name"][0])), match["value"][0])
     for node, call in calls:
         owner = _owner(methods, starts, node.start_byte)
         if call is None or owner is None:
@@ -203,12 +241,18 @@ def _collect_bodies(root: Node, facts: dict, methods: list) -> None:
         receiver, name, arguments = call
         args = [a for a in arguments.named_children if a.type == "argument"] if arguments is not None else []
         receiver_type = owner["locals"].get(receiver, "") if receiver and "." not in receiver else ""
+        argument_type, detail = _argument_type(args, owner), ""
+        if name in HTTP_CALLS and args:
+            detail = f"http {HTTP_CALLS[name]} {_url_path(args[0], owner, strings)}"
+        elif _SEND.fullmatch(name) and argument_type != "HttpRequestMessage":
+            argument_type = argument_type or _generic_argument(node)
+            detail = "message"
         owner["calls"].append([
-            node.start_point[0] + 1, receiver, receiver_type, name, len(args), _argument_type(args, owner), "call", "",
+            node.start_point[0] + 1, receiver, receiver_type, name, len(args), argument_type, "call", detail,
         ])
     for node in QueryCursor(_NEW_QUERY).captures(root).get("new", []):
         owner = _owner(methods, starts, node.start_byte)
-        if owner is not None and (creation := _creation(node, owner)) is not None:
+        if owner is not None and (creation := _creation(node, owner, strings)) is not None:
             owner["calls"].append(creation)
     _collect_references(root, methods, starts)
     for method in methods:
@@ -217,7 +261,7 @@ def _collect_bodies(root: Node, facts: dict, methods: list) -> None:
         method.pop("locals", None)
 
 
-def _creation(node: Node, owner: dict) -> list | None:
+def _creation(node: Node, owner: dict, strings: dict) -> list | None:
     """`new X(...)`, a target-typed `new(...)` in a typed declaration, or `: base(...)`, as a call fact of kind `new`."""
     arguments = node.child_by_field_name("arguments") or next(
         (c for c in node.named_children if c.type == "argument_list"), None)
@@ -232,7 +276,50 @@ def _creation(node: Node, owner: dict) -> list | None:
         name = _type_name(node.parent.parent.child_by_field_name("type"))[0]
     if not name:
         return None
-    return [node.start_point[0] + 1, receiver, "", name, len(args), _argument_type(args, owner), "new", ""]
+    return [node.start_point[0] + 1, receiver, "", name, len(args), _argument_type(args, owner), "new", _request(name, args, owner, strings)]
+
+
+def _request(name: str, args: list[Node], owner: dict, strings: dict) -> str:
+    """`new HttpRequestMessage(HttpMethod.Post, url)` as an outgoing request."""
+    if name != "HttpRequestMessage" or len(args) < 2:
+        return ""
+    verb = re.fullmatch(r"HttpMethod\.(\w+)", _text(args[0]))
+    return f"http {verb[1].upper() if verb else 'ANY'} {_url_path(args[1], owner, strings)}"
+
+
+def _generic_argument(call: Node) -> str:
+    """`T` of `Publish<T>(...)`."""
+    function = call.child_by_field_name("function")
+    name = function.child_by_field_name("name") if function.type == "member_access_expression" else function
+    return _type_name(name)[1].split(",")[0] if name is not None and name.type == "generic_name" else ""
+
+
+def _url_path(argument: Node, owner: dict, strings: dict) -> str:
+    """The path of a URL written in the code, `{}` for each part only known at run time; `?` when nothing is known."""
+    text = _written(argument.named_children[-1] if argument.named_children else None, owner, strings) or ""
+    text = re.split(r"[?#]", re.sub(r"^(\w+://[^/]*|\{\})", "", text))[0]
+    segments = ["{}" if "{}" in part else part for part in re.split(r"[/\s]+", text) if part]
+    return "/".join(segments)[:200] if any(part != "{}" for part in segments) else "?"
+
+
+def _written(node: Node | None, owner: dict, strings: dict, depth: int = 0) -> str | None:
+    if node is None or depth > 20:
+        return None
+    if node.type == "interpolated_string_expression":
+        return "".join("{}" if c.type == "interpolation" else _text(c) for c in node.named_children
+                       if c.type in ("interpolation", "string_content"))
+    if node.type == "binary_expression":
+        sides = [_written(node.child_by_field_name(side), owner, strings, depth + 1) for side in ("left", "right")]
+        return "".join("{}" if side is None else side for side in sides) if any(sides) else None
+    if node.type == "identifier":
+        name = _text(node)
+        value = strings.get((id(owner), name)) or strings.get((None, name))
+        return _written(value, owner, strings, depth + 1)
+    if node.type == "object_creation_expression" and _type_name(node.child_by_field_name("type"))[0] == "Uri":
+        arguments = node.child_by_field_name("arguments")
+        first = next((a for a in arguments.named_children if a.type == "argument"), None) if arguments else None
+        return _written(first.named_children[-1], owner, strings, depth + 1) if first and first.named_children else None
+    return _string_value(node)
 
 
 def _collect_references(root: Node, methods: list, starts: list) -> None:

@@ -88,6 +88,16 @@ Object creations (`new X(...)`, `: base(...)`) resolve to constructors, and memb
 `callers` runs the same resolution backwards. `Graph.impact` walks it up to the entry points and also collects what it
 could not decide (`Resolver.unverified`), so that "no caller found" is never reported as "safe to change".
 
+Calls that leave the process are linked by what both sides write in the code (`_remote_targets`):
+
+- **HTTP**: the URL of `GetAsync`, `PostAsJsonAsync`, … or `new HttpRequestMessage` (a literal, an interpolated or
+  concatenated string, a local or a field of the file) without host and query, against the routes. Segments are compared
+  from the end, because the client's base address may hold the first ones; the closest routes win and ties are ambiguous.
+- **Messages**, for any library: a sending verb (`Publish`, `Send`, `Produce`, …) with a typed message, against classes
+  that implement a generic interface and take that type. An interface named like a consumer (`IConsumer<T>`,
+  `IHandleMessages<T>`) is enough; any other (`IReactTo<T>`) counts only when it has one such method, that returns nothing,
+  and something sends `T`. That keeps `IValidator<T>`, `IRepository<T>` and `IEntityTypeConfiguration<T>` out.
+
 Overloads are filtered by argument count. When several candidates remain, every candidate is shown
 and marked `? ambiguous`. Anything else is counted as an external call (framework, NuGet, LINQ).
 
@@ -95,5 +105,6 @@ and marked `? ambiguous`. Anything else is counted as an external call (framewor
 
 - Resolution is syntactic: no type inference for `var x = Factory()` results, no generic constraint
   solving, no reflection. Ambiguity is reported, never hidden.
+- URLs and topic names from configuration are not linked; they are reported (`not followed`, `unknown URLs`).
 - Only C# and `.proto` are indexed. Other files are still available through text search and reads.
 - Reads are capped at 200 lines per call and files larger than 1 MiB are skipped.

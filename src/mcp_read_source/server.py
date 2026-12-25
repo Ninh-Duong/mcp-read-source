@@ -35,7 +35,9 @@ MAX_MAP_ITEMS = 300
 MAX_LISTED = 20
 MAX_LISTED_ENTRIES = 100
 SEARCH_MODES = ("auto", "symbol", "text")
-ENTRY_KINDS = ("http", "grpc", "mediatr")
+ENTRY_KINDS = ("http", "grpc", "mediatr", "message")
+MESSAGING_RE = re.compile(r"MassTransit|NServiceBus|Rebus|Wolverine|DotNetCore\.CAP|Kafka|RabbitMQ|ServiceBus|EventHubs|SQS|NATS", re.I)
+TYPED_MESSAGING_RE = re.compile(r"MassTransit|NServiceBus|Rebus|Wolverine|DotNetCore\.CAP", re.I)
 PROJECT_KEYS = {"path", "languages", "url", "environments", "default_env", "fetch"}
 FETCH_KEYS = {"mode", "min_interval_seconds", "timeout_seconds"}
 ENV_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
@@ -129,6 +131,7 @@ class SourceReader:
             "legend: Lnn = call line in parent | [via] how the call was resolved | ↺ expanded above | "
             "⟲ recursive | ? ambiguous (every candidate shown) | {service} entered | read a node with source__read_symbol('path:line')",
             "",
+            *([f"not followed: {_listed(list(dict.fromkeys(stats['not_followed'])))}", ""] if stats["not_followed"] else []),
             *_flow(stats["flow"]),
             *lines,
         ])
@@ -206,21 +209,23 @@ class SourceReader:
         entries, services = graph.entries(), graph.services()
         if service is not None:
             return self._service_detail(context, graph, entries, graph.resolve_service(service))
+        kinds = [kind for kind in ENTRY_KINDS if kind != "message" or any(e["kind"] == kind for e in entries)]
         counts = {s["name"]: dict.fromkeys(ENTRY_KINDS, 0) for s in services}
         loose = dict.fromkeys(ENTRY_KINDS, 0)
         for entry in entries:
             (counts.get(entry.get("service")) or loose)[entry["kind"]] += 1
-        total = {kind: sum(c[kind] for c in [*counts.values(), loose]) for kind in ENTRY_KINDS}
+        total = {kind: sum(c[kind] for c in [*counts.values(), loose]) for kind in kinds}
         lines = [
             self._status_line(context),
             f"services: {len(services)} | entries: " + ", ".join(f"{kind} {n}" for kind, n in total.items())
             + (" | not inside any project: " + ", ".join(f"{k} {n}" for k, n in loose.items() if n) if any(loose.values()) else ""),
+            *_messaging(services),
             "" if services else "No project files are indexed; entries are not grouped by service.",
-            "| service | kind | dir | " + " | ".join(ENTRY_KINDS) + " | depends on |",
-            "|---|---|---|" + "---|" * (len(ENTRY_KINDS) + 1),
+            "| service | kind | dir | " + " | ".join(kinds) + " | depends on |",
+            "|---|---|---|" + "---|" * (len(kinds) + 1),
         ]
         lines += [f"| {s['name']} | {s['kind']} | {s['dir'] or '.'} | "
-                  + " | ".join(str(counts[s["name"]][kind]) for kind in ENTRY_KINDS)
+                  + " | ".join(str(counts[s["name"]][kind]) for kind in kinds)
                   + f" | {', '.join(s['depends_on']) or '-'} |" for s in services]
         return "\n".join(lines + ["", "Details of one service: source__map(project, service)."])
 
@@ -485,6 +490,19 @@ def _flow(steps: list[tuple[str | None, str, str]]) -> list[str]:
     return ["flow:", *lines[:MAX_FLOW_STEPS], *more, ""]
 
 
+def _messaging(services: list[dict[str, Any]]) -> list[str]:
+    """The messaging packages of the services. Clients that address a topic by name cannot be linked by message type."""
+    users: dict[str, list[str]] = {}
+    for service in services:
+        for package in service["packages"]:
+            if MESSAGING_RE.search(package):
+                users.setdefault(package, []).append(service["name"])
+    typed = [f"{package} ({', '.join(names)})" for package, names in users.items() if TYPED_MESSAGING_RE.search(package)]
+    raw = [f"{package} ({', '.join(names)})" for package, names in users.items() if not TYPED_MESSAGING_RE.search(package)]
+    return ([f"messaging: {_listed(typed)}"] if typed else []) \
+        + ([f"messaging linked by topic name, not followed: {_listed(raw)}"] if raw else [])
+
+
 def _impact_lines(impact: Impact) -> list[str]:
     """The summary of `source__callers`. It never says a change is safe: the analysis is syntactic."""
     names = sorted({name for name, _ in impact.entries})
@@ -492,6 +510,7 @@ def _impact_lines(impact: Impact) -> list[str]:
     for name, service in impact.entries:
         services.setdefault(service or "(no project)", []).append(name)
     gaps = [f"{_count(len(impact.unverified), 'call')} could not be resolved"] if impact.unverified else []
+    gaps += [f"{_count(len(impact.unknown_urls), 'HTTP call')} with an unknown URL"] if impact.unknown_urls else []
     gaps += ["the search stopped early"] if impact.partial else []
     verdict = f"affects {_count(len(names), 'entry point')} in {_count(len(services), 'service')}" if names \
         else f"no entry point found; {_count(len(impact.roots), 'other root')} found" if impact.direct_callers \
@@ -505,6 +524,8 @@ def _impact_lines(impact: Impact) -> list[str]:
         *([f"tests: {_count(impact.tests, 'test method')} reach{'es' if impact.tests == 1 else ''} it"] if impact.tests else []),
         *([f"not verified: {_count(len(impact.unverified), 'call')} to the same name on a receiver of unknown type: "
            + _listed(impact.unverified)] if impact.unverified else []),
+        *([f"unknown URLs: {_count(len(impact.unknown_urls), 'HTTP call')}: {_listed(impact.unknown_urls)}"]
+          if impact.unknown_urls else []),
         f"verdict: {verdict}" + (f" | INCOMPLETE: {'; '.join(gaps)}" if gaps else ""),
     ]
 

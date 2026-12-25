@@ -10,7 +10,7 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from mcp_read_source import languages
-from mcp_read_source.languages.base import TEST_PATH_RE, Frame, Resolver, Target
+from mcp_read_source.languages.base import TEST_PATH_RE, Frame, Resolver, Target, compose_route
 from mcp_read_source.store import Context
 
 
@@ -36,6 +36,7 @@ class Impact:
     tests: int = 0
     direct_callers: int = 0
     direct_services: int = 0
+    unknown_urls: list[str] = field(default_factory=list)                    # HTTP calls that may reach an HTTP entry
     unverified: list[str] = field(default_factory=list)                      # path:line of same-named calls
     partial: bool = False
 
@@ -107,6 +108,9 @@ class Graph:
             elif row["entry_kind"] == "grpc":
                 name = f"{row['entry_detail']}.{row['name']}"
                 keys = [name, handler, row["type_name"], row["name"], row["entry_detail"]]
+            elif row["entry_kind"] == "message":
+                name = f"message {row['entry_detail']} -> {handler}"
+                keys = [name, row["entry_detail"], handler, row["type_name"]]
             else:
                 request = (row["entry_detail"] or "").split(",")[0]
                 name = f"{request} -> {handler}"
@@ -277,7 +281,8 @@ class Graph:
         """The call tree below the methods, or with `reverse` the tree of who calls them (entries are tagged `← name`).
         `stats["flow"]` lists the steps where the walk enters another service."""
         lines: list[str] = []
-        stats: dict[str, Any] = {"nodes": 0, "external_calls": 0, "ambiguous_calls": 0, "truncated": False, "flow": []}
+        stats: dict[str, Any] = {"nodes": 0, "external_calls": 0, "ambiguous_calls": 0, "truncated": False, "flow": [],
+                                 "not_followed": []}
         expanded: set[int] = set()
         limit = MAX_TRACE_DEPTH if max_depth is None else min(max_depth, MAX_TRACE_DEPTH)
         for method_id in method_ids:
@@ -316,6 +321,9 @@ class Graph:
         expanded.add(method["id"])
         children, externals = self.callers_of(method) if reverse else self.children(method)
         stats["external_calls"] += len(externals)
+        if not reverse:
+            stats["not_followed"] += [f"{text} at {self.label(method)} L{call['line']}"
+                                      for call, text in self._resolver(method).not_followed(method)]
         rows: list[tuple[str, Target | None, bool]] = []
         for call_lines, target, ambiguous in children:
             rows.append((call_lines, target, ambiguous))
@@ -405,6 +413,8 @@ class Graph:
             unverified.update(dict.fromkeys(self._unverified(method)))
             if not callers:
                 result.roots.append((self.label(method), self._framework_base(method)))
+        if any(self.ctx.method(queue_id)["http_method"] for queue_id in queue if queue_id in names):
+            result.unknown_urls = self._unknown_urls(self.ctx.method(method_ids[0]))
         result.entries = sorted(entries, key=lambda entry: (entry[1] or "", entry[0]))
         result.unverified = list(unverified)
         result.direct_callers, result.direct_services = len(direct), len(set(direct.values()))
@@ -416,6 +426,13 @@ class Graph:
             self.ctx.shared[key] = [f"{self.ctx.file_path(self.ctx.method(call['method_id'])['file_id'])}:{call['line']}"
                                     for call in self._resolver(method).unverified(method)]
         return self.ctx.shared[key]
+
+    def _unknown_urls(self, method: sqlite3.Row) -> list[str]:
+        if "unknown_urls" not in self.ctx.shared:
+            self.ctx.shared["unknown_urls"] = [
+                f"{self.ctx.file_path(self.ctx.method(call['method_id'])['file_id'])}:{call['line']}"
+                for call in self._resolver(method).unknown_urls()]
+        return self.ctx.shared["unknown_urls"]
 
     def _framework_base(self, method: sqlite3.Row) -> str:
         """The base types that are not in the repository: what probably runs a method nothing here calls."""
@@ -459,10 +476,12 @@ class Graph:
                 if call["kind"] == "call":
                     externals.append(call)
                 continue
+            alternatives = sum(not target.via.startswith("message") for target in targets)  # every consumer gets a message
             for target in targets:
                 if call["kind"] == "new" and not self.ctx.calls(target.method["id"]):
                     continue  # a constructor that only assigns fields says nothing about the flow
-                entry = grouped.setdefault(target.method["id"], ([], target, len(targets) > 1))
+                entry = grouped.setdefault(target.method["id"], (
+                    [], target, alternatives > 1 and not target.via.startswith("message")))
                 if call["line"] not in entry[0]:
                     entry[0].append(call["line"])
         children = [(",".join(f"L{n}" for n in call_lines), target, ambiguous)
@@ -472,18 +491,6 @@ class Graph:
 
 def is_test_path(path: str) -> bool:
     return bool(TEST_PATH_RE.search(path))
-
-
-def compose_route(type_route: str | None, method_route: str | None, type_name: str, method_name: str) -> str:
-    controller = type_name[:-len("Controller")] if type_name.endswith("Controller") else type_name
-    method_route = method_route or ""
-    if method_route.startswith(("/", "~/")):
-        route = "/" + method_route.lstrip("~/")
-    else:
-        parts = [part.strip("/") for part in (type_route or "", method_route) if part and part.strip("/")]
-        route = "/" + "/".join(parts)
-    route = re.sub(r"\[controller\]", controller, route, flags=re.IGNORECASE)
-    return re.sub(r"\[action\]", method_name, route, flags=re.IGNORECASE)
 
 
 def _public_entry(entry: dict[str, Any], score: float) -> dict[str, Any]:

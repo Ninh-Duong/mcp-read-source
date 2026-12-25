@@ -40,13 +40,13 @@ A pack lets the tools understand another language without touching the core. The
    types: [{name, namespace, kind, start, end, route, bases: [(simple, args)], members: [(name, type_name,
    type_args)], methods: [{name, kind, params, required, variadic, extension, override, signature, start, end,
    http, route, calls: [(line, receiver, receiver_type, name, argc, arg0_type, kind?, detail?)], entries: [(kind, detail)]}]}]}`.
-   Entry points are `entries` rows (`http`, `mediatr`, `grpc`); a project file may add `service`
+   Entry points are `entries` rows (`http`, `mediatr`, `grpc`, `message`); a project file may add `service`
    (`(name, dir, kind, root_namespace, target, refs, packages)`, see `csharp/csproj.py`). A parser that raises is
    recorded as an unparsed file; it never stops the scan.
 3. **Pure.** No I/O, no processes, no global state besides a parser object, and the function must be picklable:
    large batches run in worker processes. Treat the bytes as untrusted data (refuse hostile XML, bound recursion).
 4. **`resolver(context)`** (optional) answers questions that need other files, at query time: `resolve(caller, call)`
-   returns the methods a call may reach, `callers(method)` the reverse, `unverified(method)` the calls that may reach it but could not be resolved, `rpc_implementations(rpc)` the server side of
+   returns the methods a call may reach, `callers(method)` the reverse, `unverified(method)` the calls that may reach it but could not be resolved, `not_followed(method)` and `unknown_urls()` the remote calls that could not be linked, `rpc_implementations(rpc)` the server side of
    an rpc. Without one (`NullResolver`) files are still indexed, outlined, searched and read, but trace trees and
    caller lists are empty. Reuse `resolve` inside `callers` so both directions agree; SQL stays in `store.py`.
 5. **`frames(text) -> [Frame]`** (optional) turns a stack trace or log line into `Frame(symbol, path, line)` for

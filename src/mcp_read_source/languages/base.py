@@ -48,6 +48,10 @@ class Resolver(Protocol):
 
     def unverified(self, method: sqlite3.Row) -> list[sqlite3.Row]: ...
 
+    def not_followed(self, method: sqlite3.Row) -> list[tuple[sqlite3.Row, str]]: ...
+
+    def unknown_urls(self) -> list[sqlite3.Row]: ...
+
     def rpc_implementations(self, rpc: sqlite3.Row) -> list[Target]: ...
 
 
@@ -66,8 +70,26 @@ class NullResolver:
     def unverified(self, method: sqlite3.Row) -> list[sqlite3.Row]:
         return []
 
+    def not_followed(self, method: sqlite3.Row) -> list[tuple[sqlite3.Row, str]]:
+        return []
+
+    def unknown_urls(self) -> list[sqlite3.Row]:
+        return []
+
     def rpc_implementations(self, rpc: sqlite3.Row) -> list[Target]:
         return []
+
+
+def compose_route(type_route: str | None, method_route: str | None, type_name: str, method_name: str) -> str:
+    controller = type_name[:-len("Controller")] if type_name.endswith("Controller") else type_name
+    method_route = method_route or ""
+    if method_route.startswith(("/", "~/")):
+        route = "/" + method_route.lstrip("~/")
+    else:
+        parts = [part.strip("/") for part in (type_route or "", method_route) if part and part.strip("/")]
+        route = "/" + "/".join(parts)
+    route = re.sub(r"\[controller\]", controller, route, flags=re.IGNORECASE)
+    return re.sub(r"\[action\]", method_name, route, flags=re.IGNORECASE)
 
 
 @dataclass(frozen=True)

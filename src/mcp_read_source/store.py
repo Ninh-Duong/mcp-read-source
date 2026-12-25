@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS calls(
     kind TEXT, detail TEXT);
 CREATE INDEX IF NOT EXISTS calls_method ON calls(method_id);
 CREATE INDEX IF NOT EXISTS calls_name ON calls(name);
+CREATE INDEX IF NOT EXISTS calls_detail ON calls(detail, arg0_type) WHERE detail <> '';
 CREATE TABLE IF NOT EXISTS entries(
     method_id INTEGER NOT NULL REFERENCES methods(id) ON DELETE CASCADE, kind TEXT, detail TEXT);
 CREATE INDEX IF NOT EXISTS entries_method ON entries(method_id);
@@ -210,6 +211,19 @@ class Context:
         sql = f"SELECT * FROM calls WHERE name IN ({','.join('?' * len(names))})" + (" AND arg0_type=?" if arg0 else "")
         return self._memo(("calls_named", names, arg0), sql, (*names, *((arg0,) if arg0 else ())))
 
+    def outgoing_calls(self, kind: str) -> list[sqlite3.Row]:
+        """Every call the parser marked as leaving the process: `http` (detail `http VERB path`) or `message`."""
+        return self._memo(("outgoing", kind), "SELECT * FROM calls WHERE detail <> '' AND (detail=? OR detail LIKE ?)",
+                          (kind, f"{kind} %"))
+
+    def http_entries(self) -> list[sqlite3.Row]:
+        return self._memo(("http_entries",), "SELECT m.*, t.route AS type_route, t.name AS type_name FROM entries e "
+                          "JOIN methods m ON m.id=e.method_id JOIN types t ON t.id=m.type_id WHERE e.kind='http'", ())
+
+    def consumers_of(self, message: str) -> list[sqlite3.Row]:
+        return self._memo(("consumers", message), "SELECT m.* FROM entries e JOIN methods m ON m.id=e.method_id "
+                          "WHERE e.kind IN ('message', 'message?') AND e.detail=?", (message,))
+
     def entries_of(self, method_id: int) -> list[sqlite3.Row]:
         return self._memo(("entries_of", method_id), "SELECT kind, detail FROM entries WHERE method_id=?", (method_id,))
 
@@ -251,13 +265,16 @@ class Context:
 
     def entry_rows(self) -> list[sqlite3.Row]:
         """Entry points declared by the language packs. A gRPC candidate counts only if a proto service
-        of that name declares the rpc."""
+        of that name declares the rpc, a `message?` candidate only if something sends that type."""
         return self.connection.execute(
             """
             SELECT m.*, t.name AS type_name, t.route AS type_route, t.kind AS type_kind,
-                   e.kind AS entry_kind, e.detail AS entry_detail
+                   rtrim(e.kind, '?') AS entry_kind, e.detail AS entry_detail
               FROM entries e JOIN methods m ON m.id=e.method_id JOIN types t ON t.id=m.type_id
-             WHERE e.kind <> 'grpc' OR EXISTS (
+             WHERE e.kind NOT IN ('grpc', 'message?')
+                OR e.kind='message?' AND EXISTS (
+                   SELECT 1 FROM calls c WHERE c.detail='message' AND c.arg0_type=e.detail)
+                OR e.kind='grpc' AND EXISTS (
                    SELECT 1 FROM types p JOIN methods r ON r.type_id=p.id
                     WHERE p.kind='proto_service' AND p.name=e.detail AND r.name=m.name)
             """

@@ -5,7 +5,7 @@ import re
 import sqlite3
 from typing import TYPE_CHECKING
 
-from mcp_read_source.languages.base import TEST_PATH_RE, Caller, Target
+from mcp_read_source.languages.base import TEST_PATH_RE, Caller, Target, compose_route
 
 if TYPE_CHECKING:
     from mcp_read_source.store import Context
@@ -40,7 +40,8 @@ class Resolver:
             uses, _ = self._uses(*key)
             for target_id in wanted:
                 for call, via in uses.get(target_id, ()):
-                    if call["name"] == method["name"] and method["kind"] != "rpc" and not _accepts(method, call["argc"]):
+                    if method["kind"] != "rpc" and not via.startswith(("HTTP", "message", "MediatR")) \
+                            and not _accepts(method, call["argc"]):
                         continue
                     caller = self.ctx.method(call["method_id"])
                     found.setdefault(caller["id"], (caller, set(), via))[1].add(call["line"])
@@ -79,16 +80,18 @@ class Resolver:
         keys: list[tuple] = [((method["name"], method["name"] + "Async") if method["kind"] == "rpc" else (method["name"],),)]
         keys += [(tuple(sorted(MEDIATOR_CALLS)), entry["detail"].split(",")[0])
                  for entry in self.ctx.entries_of(method["id"]) if entry["kind"] == "mediatr" and entry["detail"]]
-        return keys
+        # a request or a message names its target by URL or type, so all of them are resolved together
+        kinds = {entry["kind"].rstrip("?") for entry in self.ctx.entries_of(method["id"])}
+        return keys + [(kind,) for kind in sorted(kinds & {"http", "message"})]
 
-    def _uses(self, names: tuple[str, ...], arg0: str | None = None) -> tuple[dict[int, list], list[sqlite3.Row]]:
+    def _uses(self, names: tuple[str, ...] | str, arg0: str | None = None) -> tuple[dict[int, list], list[sqlite3.Row]]:
         """Every use of the names, resolved once per index generation: {target method: [(call, via)]}, and the uses
         whose receiver type is unknown. Without this, climbing from a shared method resolves the same calls per caller."""
         key = ("uses", names, arg0)
         if key not in self.ctx.shared:
             uses: dict[int, list] = {}
             unknown = []
-            for call in self.ctx.calls_named(names, arg0):
+            for call in self.ctx.outgoing_calls(names) if isinstance(names, str) else self.ctx.calls_named(names, arg0):
                 caller = self.ctx.method(call["method_id"])
                 targets = self.resolve(caller, call)
                 for target in targets:
@@ -113,6 +116,73 @@ class Resolver:
                                 if any(t.method["id"] == method["id"] for t in self.rpc_implementations(rpc)))
         return rpcs
 
+    # --- calls that leave the process ---------------------------------------------------------
+
+    def not_followed(self, method: sqlite3.Row) -> list[tuple[sqlite3.Row, str]]:
+        """HTTP calls and messages of `method` whose receiving side is not in the repository or not known."""
+        found = []
+        for call in self.ctx.calls(method["id"]):
+            if not call["detail"] or self._remote_targets(call):
+                continue
+            kind, _, rest = call["detail"].partition(" ")
+            if kind == "http" and self._is_request(method, call):
+                verb, _, path = rest.partition(" ")
+                found.append((call, f"HTTP {verb} {'(URL built at run time)' if path == '?' else path}"))
+            elif kind == "message" and call["arg0_type"] and not self.resolve(method, call):
+                found.append((call, f"message {call['arg0_type']}"))
+        return found
+
+    def unknown_urls(self) -> list[sqlite3.Row]:
+        return [call for call in self.ctx.outgoing_calls("http") if call["detail"].endswith(" ?")
+                and self._is_request(caller := self.ctx.method(call["method_id"]), call)
+                and not _is_test_file(self.ctx, caller["file_id"])]
+
+    def _is_request(self, caller: sqlite3.Row, call: sqlite3.Row) -> bool:
+        """`GetAsync` is also a name for repositories and caches: it is a request on an HttpClient, or with a URL path."""
+        if call["kind"] == "new" or "/" in call["detail"]:
+            return True
+        types = self._receiver_types(caller, self.ctx.type_by_id(caller["type_id"]), call)
+        return any(name.endswith("HttpClient") for name, _ in types)
+
+    def _remote_targets(self, call: sqlite3.Row) -> list[Target]:
+        """The routes a request matches or the consumers of a message (also those of its base types)."""
+        kind, _, rest = call["detail"].partition(" ")
+        if kind == "http":
+            verb, _, path = rest.partition(" ")
+            if path == "?" or not self._is_request(self.ctx.method(call["method_id"]), call):
+                return []
+            return [Target(m, f"HTTP {verb} {path}") for m in self._routes(verb, path)]
+        targets, names = {}, [call["arg0_type"]] if kind == "message" and call["arg0_type"] else []
+        for name in names:  # grows with the base types
+            for method in self.ctx.consumers_of(name):
+                targets.setdefault(method["id"], Target(method, f"message {call['arg0_type']}"))
+            names += [b["base_simple"] for t in self.ctx.types_named(name) for b in self.ctx.bases(t["id"])
+                      if b["base_simple"] not in names]
+        return _prefer_non_test(self.ctx, list(targets.values()))
+
+    def _routes(self, verb: str, path: str) -> list[sqlite3.Row]:
+        """The entries whose route fits a request path, the closest only. Segments are compared from the end, because
+        the base address of the client may hold the first ones."""
+        key = "http_routes"
+        if key not in self.ctx.shared:
+            self.ctx.shared[key] = [
+                (row["http_method"], [part.casefold() for part in compose_route(
+                    row["type_route"], row["route"], row["type_name"], row["name"]).split("/") if part], row)
+                for row in self.ctx.http_entries()]
+        wanted = path.casefold().split("/")
+        best, found = (0, 0), []
+        for method, route, row in self.ctx.shared[key]:
+            if method != verb and "ANY" not in (method, verb):
+                continue
+            pairs = list(zip(reversed(wanted), reversed(route)))
+            if not all(a == b or "{" in a or "{" in b for a, b in pairs):
+                continue
+            score = (int(len(wanted) == len(route)), sum(a == b and "{" not in a for a, b in pairs))
+            if score[1] and score >= best:
+                found = [*found, row] if score == best else [row]
+                best = score
+        return found
+
     # --- resolution ---------------------------------------------------------------------------
 
     def resolve(self, caller: sqlite3.Row, call: sqlite3.Row) -> list[Target]:
@@ -123,9 +193,10 @@ class Resolver:
             if handlers:
                 return _prefer_non_test(self.ctx, [Target(h, f"MediatR {arg0}") for h in handlers])
         receiver = call["receiver"]
+        targets: list[Target] = self._remote_targets(call) if call["detail"] else []
         if call["kind"] == "new":
-            return self._constructors(caller, caller_type, call)
-        targets: list[Target] = []
+            return targets or self._constructors(caller, caller_type, call)
+        remote, targets = targets, []
         if not call["receiver_type"] and receiver in ("", "this"):
             targets = self._dispatch(self._find_in_lineage(self._lineage(caller_type), name, argc))
         elif not call["receiver_type"] and receiver == "base":
@@ -141,7 +212,7 @@ class Resolver:
             if 1 <= len(extensions) <= 3:
                 targets = [Target(m, "extension") for m in extensions]
         unique: dict[int, Target] = {}
-        for target in targets:
+        for target in targets + remote:
             unique.setdefault(target.method["id"], target)
         return list(unique.values())
 
