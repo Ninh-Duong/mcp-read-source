@@ -5,6 +5,7 @@ worker processes) and resolves calls over those facts at query time (`resolver`)
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -12,6 +13,9 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from mcp_read_source.store import Context
+
+
+TEST_PATH_RE = re.compile(r"(^|/)(tests?|[^/]*\.tests?|[^/]*tests)/", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,8 @@ class Resolver(Protocol):
 
     def callers(self, method: sqlite3.Row) -> list[Caller]: ...
 
+    def unverified(self, method: sqlite3.Row) -> list[sqlite3.Row]: ...
+
     def rpc_implementations(self, rpc: sqlite3.Row) -> list[Target]: ...
 
 
@@ -55,6 +61,9 @@ class NullResolver:
         return []
 
     def callers(self, method: sqlite3.Row) -> list[Caller]:
+        return []
+
+    def unverified(self, method: sqlite3.Row) -> list[sqlite3.Row]:
         return []
 
     def rpc_implementations(self, rpc: sqlite3.Row) -> list[Target]:

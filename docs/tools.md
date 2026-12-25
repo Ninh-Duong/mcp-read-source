@@ -24,7 +24,7 @@ tree. Results then carry `env` (when chosen by environment) and `remote` (`up to
 0. An error text or stack trace from the logs? `source__locate(project, text, env="prod")` goes straight to the method and its code.
 1. `source__find_entry(project, "customer search")` → pick an entry `id` (`path:line`).
 2. `source__trace(project, id)` → the whole flow with `file:start-end` per node.
-3. `source__read_symbol(project, "path:line", relations=true)` on the nodes you actually need (code plus direct callers and callees). `source__callers(project, "Type.Method")` answers "which APIs does a change here affect?".
+3. `source__read_symbol(project, "path:line", relations=true)` on the nodes you actually need (code plus direct callers and callees). `source__callers(project, "Type.Method")` answers "what does a change here affect?" (see [Impact of a change](#impact-of-a-change)).
 4. `source__outline(project, path)` instead of reading a whole file to see its structure.
 5. `source__search` for anything that is not a symbol; `source__read` for arbitrary line ranges.
 
@@ -36,10 +36,10 @@ tree. Results then carry `env` (when chosen by environment) and `remote` (`up to
 | `source__index` | `project`, `force?` | `branch`, `commit` (12 chars), `ai_context` (`cached (no scan)` or `rescanned`), `files_seen`, `parsed`, `unchanged_content`, `removed`, `seeded_from_other_branch`, `elapsed_ms`, `indexed` counts, `entries` per kind. `force=true` rescans even when the commit matches. |
 | `source__find_entry` | `project`, `query`, `kind?` (`http`, `grpc`, `mediatr`), `service?`, `limit?` (1–100, default 20) | `matches[]` with `service` (when the repository has project files), `id` (`path:line`), `kind`, `name` (`GET /api/x/{id}`, `Service.Rpc`, `Request -> Handler.Handle`), `handler`, `path`, `line`, `end_line`, `score`; `total`. Exact and substring matches rank first; fuzzy matching (typos) only runs when nothing matches directly. |
 | `source__map` | `project`, `service?` | Plain text. Without `service`: the status line, totals, and a table with one row per service (`.csproj`): kind, directory, entry counts per kind and the services it depends on (from `ProjectReference`); entries outside every project are counted separately. With `service` (case, a fragment or a typo is tolerated; ambiguous or unknown names list candidates): its kind, directory, target, packages, neighbours both ways and every entry as `name → handler path:start-end`, per kind, at most 300 each. |
-| `source__trace` | `project`, `entry`, `max_depth?` (default unlimited, hard cap 400), `include_external?` | Plain text: a header (branch, commit, cache state, node and call counts, legend) and the tree. `entry` accepts an entry id, `path:line`, a route, `Controller.Action`, `Service.Rpc` or `Type.Method`. Output is capped at 3000 lines (`TRUNCATED` in the header). |
+| `source__trace` | `project`, `entry`, `max_depth?` (default unlimited, hard cap 400), `include_external?` | Plain text: a header (branch, commit, cache state, node and call counts, legend), `flow:` (the numbered steps between services, at most 60, left out when the flow stays in one service) and the tree. A node that enters another service ends with `{service}`. `entry` accepts an entry id, `path:line`, a route, `Controller.Action`, `Service.Rpc` or `Type.Method`. Output is capped at 3000 lines (`TRUNCATED` in the header). |
 | `source__outline` | `project`, `path` | Plain text: the path (plus `stale` when the file changed since the indexed commit), then each type and its methods with signatures and `Lstart-end`. |
 | `source__read_symbol` | `project`, `symbol`, `start_line?`, `relations?` | `symbol`, `kind`, `path`, `start_line`, `end_line`, `signature`, `content`, `read_from`, `read_to`, `stale`, and `next_start_line` when the symbol is longer than 200 lines. `symbol` accepts `path:line`, `Type.Method` or `Type`. With `relations=true` (methods only) it also returns `callers[]` and `callees[]` one level deep, each `{symbol, at, via, lines}` (at most 30 each; `relations_truncated`), so code and neighbours arrive in one call. |
-| `source__callers` | `project`, `symbol`, `max_depth?` (default 8, cap 400) | Plain text: the usual status line, `affected entries:` (every route, rpc or MediatR request that reaches the method through any chain of callers; `PARTIAL` when the search stopped after 500 methods), a legend and the reverse call tree. Callers are found across DI, gRPC (client call → proto rpc → server implementation) and MediatR (`Send`/`Publish` of the handler's request), with the call lines (`Lnn`) and `[via]`; entry points are tagged `← GET /api/x`. Output is capped at 400 lines (`TRUNCATED`). `symbol` accepts what `source__trace` accepts, but must be a method. |
+| `source__callers` | `project`, `symbol`, `max_depth?` (default 8, cap 400) | Plain text: the usual status line, the impact summary (see [Impact of a change](#impact-of-a-change)), a legend and the reverse call tree. Callers are found across DI, gRPC (client call → proto rpc → server implementation) and MediatR (`Send`/`Publish` of the handler's request), with the call lines (`Lnn`) and `[via]`; entry points are tagged `← GET /api/x`. Output is capped at 400 lines (`TRUNCATED`). `symbol` accepts what `source__trace` accepts, and a type (every method, constructor and bodied property of it). |
 | `source__locate` | `project`, `text` (≤ 20,000 characters), `max_frames?` (1–10, default 5) | From an error text to the code that raised it. `text` may be a .NET stack trace, OpenTelemetry attributes (`code.filepath` + `code.lineno`), `File.cs:100`, `File.cs line 100` or `Namespace.Type.Method`. Returns the usual header, `origin` (`path:line in Type.Method`), `frames[]` (`path`, `symbol`, `service`, `kind`, `start_line`, `end_line`, `line` when the text gave one, `content`, `stale`), `affected_entries` (entry points reached by the origin method, as in `source__callers`; `affected_entries_partial` when cut short), `omitted_frames` (located beyond `max_frames`) and `skipped_frames` (not in this branch: framework, libraries, other repositories). `content` is the whole method (at most 200 lines, centred on `line`), numbered, with the error line marked `>>`. Build-time paths (`/app/src/...`, `C:\agent\...`) are matched to repository paths by their longest common trailing segments; a file that declares the frame's type breaks ties. Compiler-generated names (`<Get>d__5.MoveNext`, `<>c__DisplayClass`, lambdas) are mapped back to the method. Errors: `No application frame in input`. |
 | `source__search` | `project`, `query`, `glob?`, `limit?` (1–100, default 50), `mode?` | `mode=auto` (default): identifier-like queries are looked up in ai-context symbols (types, methods, routes); if nothing matches, falls back to a text scan. `mode=symbol`: ai-context only. `mode=text`: case-insensitive substring scan of up to 20000 files. Result has `source` (`ai-context`, `disk` or `git`), `matches`, `total`, `truncated`. |
 | `source__read` | `project`, `path`, `start_line?`, `max_lines?` (1–200) | `path`, `start_line`, `end_line`, `total_lines`, `content`. |
@@ -68,6 +68,30 @@ AcbController.Get  src/Api/AcbController.cs:12-18
 - `⟲ recursive`: the method is already on the current path.
 - `? ambiguous`: several candidates matched; all are shown.
 - `(+N external calls)`: calls into framework or library code; pass `include_external=true` to list them.
+
+## Impact of a change
+
+`source__callers` starts with a summary. It is syntactic, so it never says that a change is safe:
+
+```
+affected entries: GET /api/x/stock; Stock.Take
+by service: Jobs: Stock.Take | Web: GET /api/x/stock
+other roots: Worker.ExecuteAsync (BackgroundService)
+shared by: 2 direct callers in 1 service
+tests: 1 test method reaches it
+not verified: 1 call to the same name on a receiver of unknown type: src/Web/XController.cs:12
+verdict: affects 2 entry points in 2 services | INCOMPLETE: 1 call could not be resolved
+```
+
+- `affected entries`: every route, rpc or MediatR request that reaches the symbol through any chain of callers (at
+  most 100 listed); `PARTIAL` when the search stopped after 20,000 methods. `none found` is not proof that nothing uses it.
+- `by service`: the same entries per service (counts only when there are more than 20).
+- `other roots`: methods that reach it and that nothing in the repository calls. In brackets: the base types from
+  outside the repository, which probably run them (`BackgroundService`, `IConsumer<OrderCreated>`), or `no caller found`.
+- `not verified`: calls to a method of the same name whose receiver type is unknown (`var x = Create(); x.Run()`), for the symbol
+  and for every caller on the way up. Read these lines before trusting the result; the verdict says `INCOMPLETE`.
+- Interface and abstract methods, overrides, bodied properties, method groups (`Select(Helper.Map)`) and constructors
+  count as uses. A constructor that the DI container runs is reached by every member of its type.
 
 ## Errors
 

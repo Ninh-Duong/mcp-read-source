@@ -32,6 +32,20 @@ MAX_SIGNATURE = 300
 
 _LANGUAGE = Language(tree_sitter_c_sharp.language())
 _CALL_QUERY = Query(_LANGUAGE, "(invocation_expression) @call")
+_NEW_QUERY = Query(_LANGUAGE, """
+(object_creation_expression) @new
+(implicit_object_creation_expression) @new
+(constructor_initializer) @new
+""")
+_REF_QUERY = Query(_LANGUAGE, "(member_access_expression) @ref (member_binding_expression) @ref (identifier) @ref")
+# Where a bare identifier is a value (a property read or a method group), not a declaration or a type.
+_VALUE_PARENTS = {
+    "argument", "assignment_expression", "return_statement", "arrow_expression_clause", "binary_expression",
+    "interpolation", "if_statement", "while_statement", "prefix_unary_expression", "conditional_expression",
+    "parenthesized_expression", "await_expression", "variable_declarator", "foreach_statement", "cast_expression",
+    "lambda_expression", "switch_statement", "switch_expression", "is_pattern_expression", "element_access_expression",
+    "conditional_access_expression", "member_access_expression", "initializer_expression",
+}
 _LOCAL_QUERY = Query(_LANGUAGE, """
 (local_declaration_statement (variable_declaration type: (_) @type (variable_declarator name: (identifier) @name)))
 (foreach_statement type: (_) @type left: (identifier) @name)
@@ -190,12 +204,87 @@ def _collect_bodies(root: Node, facts: dict, methods: list) -> None:
         args = [a for a in arguments.named_children if a.type == "argument"] if arguments is not None else []
         receiver_type = owner["locals"].get(receiver, "") if receiver and "." not in receiver else ""
         owner["calls"].append([
-            node.start_point[0] + 1, receiver, receiver_type, name, len(args), _argument_type(args, owner),
+            node.start_point[0] + 1, receiver, receiver_type, name, len(args), _argument_type(args, owner), "call", "",
         ])
+    for node in QueryCursor(_NEW_QUERY).captures(root).get("new", []):
+        owner = _owner(methods, starts, node.start_byte)
+        if owner is not None and (creation := _creation(node, owner)) is not None:
+            owner["calls"].append(creation)
+    _collect_references(root, methods, starts)
     for method in methods:
         method["calls"].sort(key=lambda call: call[0])
         method.pop("_range", None)
         method.pop("locals", None)
+
+
+def _creation(node: Node, owner: dict) -> list | None:
+    """`new X(...)`, a target-typed `new(...)` in a typed declaration, or `: base(...)`, as a call fact of kind `new`."""
+    arguments = node.child_by_field_name("arguments") or next(
+        (c for c in node.named_children if c.type == "argument_list"), None)
+    args = [a for a in arguments.named_children if a.type == "argument"] if arguments is not None else []
+    receiver, name = "", ""
+    if node.type == "constructor_initializer":
+        receiver = "base" if any(c.type == "base" for c in node.children) else "this"
+        name = owner["name"]
+    elif node.type == "object_creation_expression":
+        name = _type_name(node.child_by_field_name("type"))[0]
+    elif node.parent is not None and node.parent.type == "variable_declarator" and node.parent.parent is not None:
+        name = _type_name(node.parent.parent.child_by_field_name("type"))[0]
+    if not name:
+        return None
+    return [node.start_point[0] + 1, receiver, "", name, len(args), _argument_type(args, owner), "new", ""]
+
+
+def _collect_references(root: Node, methods: list, starts: list) -> None:
+    """Members used without calling them (`x.Total`, `Select(Helper.Map)`, `Changed += OnChanged`), once per method.
+
+    Whether a name is a bodied property or a method is only known at query time, so every PascalCase use is kept.
+    """
+    seen: set[tuple[int, str, str]] = set()
+    for node in QueryCursor(_REF_QUERY).captures(root).get("ref", []):
+        parent = node.parent
+        if parent is None:
+            continue
+        if node.type == "identifier":
+            if parent.type not in _VALUE_PARENTS or not node.text[:1].isupper():
+                continue
+            if parent.type == "member_access_expression" and parent.child_by_field_name("name") == node:
+                continue
+            if parent.type in ("variable_declarator", "foreach_statement") and parent.named_children[-1] != node \
+                    and parent.child_by_field_name("right") != node:
+                continue
+            if parent.type == "cast_expression" and parent.child_by_field_name("type") == node:
+                continue
+            receiver, name = "", _text(node)
+        else:
+            if parent.type == "invocation_expression" and parent.child_by_field_name("function") == node:
+                continue
+            name_node = node.child_by_field_name("name")
+            if name_node is None or name_node.type != "identifier" or not name_node.text[:1].isupper():
+                continue
+            name = _text(name_node)
+            if node.type == "member_access_expression":
+                receiver = _receiver(node.child_by_field_name("expression"))
+            else:
+                if parent.type != "conditional_access_expression" or parent.parent is not None \
+                        and parent.parent.type == "invocation_expression" \
+                        and parent.parent.child_by_field_name("function") == parent:
+                    continue
+                receiver = _receiver(parent.child_by_field_name("condition"))
+        if _inside_nameof(parent if node.type == "identifier" else node.parent):
+            continue
+        owner = _owner(methods, starts, node.start_byte)
+        if owner is None or (receiver == "" and name in owner["locals"]) or (key := (id(owner), receiver, name)) in seen:
+            continue
+        seen.add(key)
+        receiver_type = owner["locals"].get(receiver, "") if receiver and "." not in receiver else ""
+        owner["calls"].append([node.start_point[0] + 1, receiver, receiver_type, name, -1, "", "ref", ""])
+
+
+def _inside_nameof(argument: Node) -> bool:
+    call = argument.parent.parent if argument.type == "argument" and argument.parent is not None else None
+    return call is not None and call.type == "invocation_expression" \
+        and _text(call.child_by_field_name("function")) == "nameof"
 
 
 def _owner(methods: list, starts: list, position: int) -> dict | None:
@@ -305,7 +394,7 @@ def _registration(node: Node, lowered: str, arguments: Node | None, facts: dict)
         receiver = _receiver(handler)
         if receiver not in ("", "?"):
             head, _, tail = receiver.rpartition(".")
-            method["calls"].append([line, head, "", tail or head, -1, ""])
+            method["calls"].append([line, head, "", tail or head, -1, "", "call", ""])
     container = next((t for t in facts["types"] if t["name"] == "MinimalApi" and t["kind"] == "minimal_api"), None)
     if container is None:
         container = {"name": "MinimalApi", "namespace": "", "kind": "minimal_api", "start": line, "end": line,

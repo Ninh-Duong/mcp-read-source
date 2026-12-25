@@ -72,7 +72,6 @@ class CallersTest(unittest.TestCase):
         from mcp_read_source.server import SourceReadError
 
         for call, message in (
-            (lambda: self.reader.callers("shop", "AcbService"), "not a type"),
             (lambda: self.reader.callers("shop", "AcbService.GetAsync", max_depth=0), "max_depth"),
             (lambda: self.reader.read_symbol("shop", "AcbService", relations=True), "need a method"),
             (lambda: self.reader.read_symbol("shop", "AcbService.GetAsync", relations="yes"), "boolean"),

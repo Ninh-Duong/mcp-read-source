@@ -8,7 +8,7 @@ this server over stdio.
 source__map            services (one per .csproj), entry counts, dependencies
 source__locate         stack trace / OpenTelemetry fields / File.cs:100  →  the method that raised it, with code
 source__find_entry("GET /customers")  →  source__trace(id)  →  source__read_symbol("path:line", relations=true)
-source__callers        who calls a method, and which APIs a change to it affects
+source__callers        what a change to a method or type affects: APIs, services, workers, and what could not be verified
 ```
 
 `source__trace` returns the full call tree (controller → DI service → gRPC client → proto → gRPC

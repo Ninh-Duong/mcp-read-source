@@ -5,7 +5,7 @@ import re
 import sqlite3
 from typing import TYPE_CHECKING
 
-from mcp_read_source.languages.base import Caller, Target
+from mcp_read_source.languages.base import TEST_PATH_RE, Caller, Target
 
 if TYPE_CHECKING:
     from mcp_read_source.store import Context
@@ -14,7 +14,6 @@ if TYPE_CHECKING:
 MAX_BASE_DEPTH = 6
 MEDIATOR_CALLS = {"Send", "Publish", "SendAsync", "PublishAsync", "CreateStream"}
 CALLABLE_KINDS = ("method", "property", "minimal_api", "rpc")
-TEST_PATH_RE = re.compile(r"(^|/)(tests?|[^/]*\.tests?|[^/]*tests)/", re.IGNORECASE)
 GENERIC_PARAM_RE = re.compile(r"^T(\w*)$")
 
 
@@ -36,25 +35,74 @@ class Resolver:
         """Methods that reach `method`: calls that resolve to it (DI, MediatR, gRPC client, ...) and, for a gRPC server
         implementation, the proto rpc it serves."""
         found: dict[int, tuple[sqlite3.Row, set[int], str]] = {}
-        for call in self._call_sites(method):
-            if call["name"] == method["name"] and method["kind"] != "rpc" and not _accepts(method, call["argc"]):
-                continue  # cheap prefilter: the argument count rules most same-named calls out before resolving
-            caller = self.ctx.method(call["method_id"])
-            for target in self.resolve(caller, call):
-                if target.method["id"] == method["id"]:
-                    found.setdefault(caller["id"], (caller, set(), target.via))[1].add(call["line"])
+        wanted = {method["id"], *(m["id"] for m in self._stand_ins(method))}
+        for key in self._call_keys(method):
+            uses, _ = self._uses(*key)
+            for target_id in wanted:
+                for call, via in uses.get(target_id, ()):
+                    if call["name"] == method["name"] and method["kind"] != "rpc" and not _accepts(method, call["argc"]):
+                        continue
+                    caller = self.ctx.method(call["method_id"])
+                    found.setdefault(caller["id"], (caller, set(), via))[1].add(call["line"])
         for rpc in self._rpcs_served_by(method):
             found.setdefault(rpc["id"], (rpc, set(), "gRPC server"))
+        if method["kind"] == "constructor":
+            owner = self.ctx.type_by_id(method["type_id"])
+            created = any(not _is_test_file(self.ctx, caller["file_id"]) for caller, _, _ in found.values())
+            if not created or self.ctx.is_registered(owner["name"]):  # the container runs it before any member
+                for part in self._family(owner):
+                    for member in self.ctx.methods_of(part["id"]):
+                        if member["kind"] != "constructor":
+                            found.setdefault(member["id"], (member, set(), "created before use"))
         return [Caller(caller, tuple(sorted(lines)), via) for caller, lines, via in found.values()]
 
-    def _call_sites(self, method: sqlite3.Row) -> list[sqlite3.Row]:
-        """Calls that may target `method`: same name (a client call adds `Async`), or the mediator calls that send its request."""
-        names = (method["name"], method["name"] + "Async") if method["kind"] == "rpc" else (method["name"],)
-        sites = self.ctx.calls_named(names)
-        for entry in self.ctx.entries_of(method["id"]):
-            if entry["kind"] == "mediatr" and entry["detail"]:
-                sites = sites + self.ctx.calls_named(tuple(MEDIATOR_CALLS), entry["detail"].split(",")[0])
-        return sites
+    def _stand_ins(self, method: sqlite3.Row) -> list[sqlite3.Row]:
+        """The methods a call to an interface or abstract `method` resolves to instead of to `method` itself."""
+        owner = self.ctx.type_by_id(method["type_id"])
+        if owner["kind"] == "interface":
+            return [m for impl in self._implementations(owner, "", method)
+                    for m in self._find_in_lineage(self._lineage(impl), method["name"], method["params"])]
+        return self._overrides(method) if _has_modifier(method, "abstract") else []
+
+    def unverified(self, method: sqlite3.Row) -> list[sqlite3.Row]:
+        """Uses of the same name on a receiver whose type is unknown (`var x = Create(); x.Run()`): `method` may be
+        the target. A PascalCase receiver that resolves to nothing is a type outside the repository, so not listed."""
+        if method["kind"] not in ("method", "property"):
+            return []
+        wanted = "ref" if method["kind"] == "property" else "call"
+        return [call for call in self._uses((method["name"],))[1]
+                if call["kind"] == wanted and _accepts(method, call["argc"])]
+
+    def _call_keys(self, method: sqlite3.Row) -> list[tuple]:
+        """The `_uses` groups that may target `method`: same name (a client call adds `Async`), or the mediator calls
+        that send its request."""
+        keys: list[tuple] = [((method["name"], method["name"] + "Async") if method["kind"] == "rpc" else (method["name"],),)]
+        keys += [(tuple(sorted(MEDIATOR_CALLS)), entry["detail"].split(",")[0])
+                 for entry in self.ctx.entries_of(method["id"]) if entry["kind"] == "mediatr" and entry["detail"]]
+        return keys
+
+    def _uses(self, names: tuple[str, ...], arg0: str | None = None) -> tuple[dict[int, list], list[sqlite3.Row]]:
+        """Every use of the names, resolved once per index generation: {target method: [(call, via)]}, and the uses
+        whose receiver type is unknown. Without this, climbing from a shared method resolves the same calls per caller."""
+        key = ("uses", names, arg0)
+        if key not in self.ctx.shared:
+            uses: dict[int, list] = {}
+            unknown = []
+            for call in self.ctx.calls_named(names, arg0):
+                caller = self.ctx.method(call["method_id"])
+                targets = self.resolve(caller, call)
+                for target in targets:
+                    uses.setdefault(target.method["id"], []).append((call, target.via))
+                if not targets and self._is_unknown(caller, call):
+                    unknown.append(call)
+            self.ctx.shared[key] = uses, unknown
+        return self.ctx.shared[key]
+
+    def _is_unknown(self, caller: sqlite3.Row, call: sqlite3.Row) -> bool:
+        receiver = call["receiver"]
+        return not (receiver in ("", "this", "base") or call["receiver_type"] or receiver[:1].isupper()
+                    or _is_test_file(self.ctx, caller["file_id"])
+                    or self._receiver_types(caller, self.ctx.type_by_id(caller["type_id"]), call))
 
     def _rpcs_served_by(self, method: sqlite3.Row) -> list[sqlite3.Row]:
         rpcs = []
@@ -75,16 +123,18 @@ class Resolver:
             if handlers:
                 return _prefer_non_test(self.ctx, [Target(h, f"MediatR {arg0}") for h in handlers])
         receiver = call["receiver"]
+        if call["kind"] == "new":
+            return self._constructors(caller, caller_type, call)
         targets: list[Target] = []
         if not call["receiver_type"] and receiver in ("", "this"):
-            targets = [Target(m) for m in self._find_in_lineage(self._lineage(caller_type), name, argc)]
+            targets = self._dispatch(self._find_in_lineage(self._lineage(caller_type), name, argc))
         elif not call["receiver_type"] and receiver == "base":
             bases = [t for t in self._lineage(caller_type) if t["id"] not in {f["id"] for f in self._family(caller_type)}]
             targets = [Target(m) for m in self._find_in_lineage(bases, name, argc)]
         else:
             for type_name, type_args in self._receiver_types(caller, caller_type, call):
                 targets.extend(self._methods_on(type_name, type_args, name, argc, caller, caller_type))
-        if not targets and receiver not in ("", "this", "base"):
+        if not targets and receiver not in ("", "this", "base") and call["kind"] != "ref":
             extensions = [m for m in self.ctx.extension_methods(name) if _accepts(m, argc + 1 if argc >= 0 else -1)]
             visible = self._visible(caller["file_id"], caller_type["namespace"])
             extensions = [m for m in extensions if self.ctx.type_by_id(m["type_id"])["namespace"] in visible] or extensions
@@ -94,6 +144,71 @@ class Resolver:
         for target in targets:
             unique.setdefault(target.method["id"], target)
         return list(unique.values())
+
+    def _constructors(self, caller: sqlite3.Row, caller_type: sqlite3.Row, call: sqlite3.Row) -> list[Target]:
+        if call["receiver"] == "base":
+            family = {t["id"] for t in self._family(caller_type)}
+            created = [t for t in self._lineage(caller_type) if t["id"] not in family][:1]
+        else:
+            created = self._pick(self.ctx.types_named(call["name"]), caller)
+        found = [m for t in created for part in self._family(t) for m in self.ctx.methods_of(part["id"], t["name"])
+                 if m["kind"] == "constructor" and _accepts(m, call["argc"])]
+        return [Target(m, "new") for m in {m["id"]: m for m in found}.values()]
+
+    def _dispatch(self, methods: list[sqlite3.Row], via: str = "") -> list[Target]:
+        """What a call on a declared type may run: the method itself unless it is abstract, and every override."""
+        targets = []
+        for method in methods:
+            overrides = self._overrides(method)
+            if not overrides or not _has_modifier(method, "abstract"):
+                targets.append(Target(method, via))
+            owner = self.ctx.type_by_id(method["type_id"])["name"]
+            targets.extend(Target(m, f"override of {owner}") for m in overrides)
+        return targets
+
+    def _overrides(self, method: sqlite3.Row) -> list[sqlite3.Row]:
+        if not _has_modifier(method, "abstract", "virtual", "override"):
+            return []
+        key = ("overrides", method["id"])
+        cache = self.ctx._cache
+        if key not in cache:
+            cache[key] = [m for t in self._descendants(self.ctx.type_by_id(method["type_id"]))
+                          for m in self.ctx.methods_of(t["id"], method["name"])
+                          if m["override"] and m["params"] == method["params"]]
+        return cache[key]
+
+    def _descendants(self, type_row: sqlite3.Row) -> list[sqlite3.Row]:
+        """Every class below `type_row`; a same-named base in another namespace does not count."""
+        key = ("descendants", type_row["id"])
+        cache = self.ctx._cache
+        if key not in cache:
+            found: dict[int, sqlite3.Row] = {}
+            level = [type_row]
+            while level:
+                below = []
+                for row in level:
+                    family = {t["id"] for t in self._family(row)}
+                    for derived in self.ctx.derived(row["name"]):
+                        bases = self._pick(self.ctx.types_named(row["name"]), None, derived)
+                        if derived["id"] not in found and derived["id"] != type_row["id"] \
+                                and any(base["id"] in family for base in bases):
+                            found[derived["id"]] = derived
+                            below.append(derived)
+                level = below
+            cache[key] = list(found.values())
+        return cache[key]
+
+    def _interface_methods(self, interface: sqlite3.Row, name: str, argc: int) -> list[sqlite3.Row]:
+        """The declarations of a member in an interface or the interfaces it extends."""
+        seen: dict[int, sqlite3.Row] = {}
+        level = [interface]
+        while level:
+            for row in level:
+                seen[row["id"]] = row
+            level = [base for row in level for b in self.ctx.bases(row["id"])
+                     for base in self._pick(self.ctx.types_named(b["base_simple"]), None, row)
+                     if base["kind"] == "interface" and base["id"] not in seen]
+        return [m for row in seen.values() for m in self.ctx.methods_of(row["id"], name) if _accepts(m, argc)]
 
     def _receiver_types(self, caller: sqlite3.Row, caller_type: sqlite3.Row,
                         call: sqlite3.Row) -> list[tuple[str, str]]:
@@ -136,17 +251,15 @@ class Resolver:
             if type_row["kind"] == "interface":
                 registered = bool(self.ctx.registered_impls(type_row["name"]))
                 via = f"{'DI' if registered else 'impl'} {type_row['name']}"
+                found: list[Target] = []
                 for impl in self._implementations(type_row, type_args, caller):
-                    targets.extend(Target(m, via) for m in self._find_in_lineage(self._lineage(impl), name, argc))
+                    methods = self._find_in_lineage(self._lineage(impl), name, argc)
+                    # a registration names the exact class; otherwise a subclass may be behind the interface
+                    found.extend([Target(m, via) for m in methods] if registered else self._dispatch(methods, via))
+                targets.extend(found or [Target(m, f"{type_row['name']}, no implementation indexed")
+                                         for m in self._interface_methods(type_row, name, argc)])
                 continue
-            for method in self._find_in_lineage(self._lineage(type_row), name, argc):
-                if " abstract " in f" {method['signature']} ":
-                    overrides = [Target(m, f"override of {type_row['name']}")
-                                 for derived in self.ctx.derived(type_row["name"])
-                                 for m in self.ctx.methods_of(derived["id"], name) if m["override"]]
-                    targets.extend(overrides or [Target(method)])
-                else:
-                    targets.append(Target(method))
+            targets.extend(self._dispatch(self._find_in_lineage(self._lineage(type_row), name, argc)))
         return _prefer_non_test(self.ctx, targets)
 
     def _implementations(self, interface: sqlite3.Row, type_args: str, caller: sqlite3.Row,
@@ -249,6 +362,10 @@ def _accepts(method: sqlite3.Row, argc: int) -> bool:
     if argc < 0:
         return True
     return method["required"] <= argc and (argc <= method["params"] or bool(method["variadic"]))
+
+
+def _has_modifier(method: sqlite3.Row, *modifiers: str) -> bool:
+    return not set(modifiers).isdisjoint(method["signature"].partition("(")[0].split())
 
 
 def _prefer_non_test(context: Context, targets: list[Target]) -> list[Target]:

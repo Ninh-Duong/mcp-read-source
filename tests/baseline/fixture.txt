@@ -1,6 +1,10 @@
 ## trace GET /api/Acb/{id}
 entry: AcbController.Get | nodes: 11 | external calls: 1 (listed) | ambiguous calls: 2
-legend: Lnn = call line in parent | [via] how the call was resolved | ↺ expanded above | ⟲ recursive | ? ambiguous (every candidate shown) | read a node with source__read_symbol('path:line')
+legend: Lnn = call line in parent | [via] how the call was resolved | ↺ expanded above | ⟲ recursive | ? ambiguous (every candidate shown) | {service} entered | read a node with source__read_symbol('path:line')
+
+flow:
+1. AcbController.Get
+2. CoreProtoService.GetItem  [gRPC CoreProto.GetItem, called at AcbService.GetAsync L8]
 
 AcbController.Get  src/Api/AcbController.cs:12-18
 ├─ L15 AcbService.GetAsync  src/Services/AcbService.cs:6-10  [DI IAcbService]
@@ -17,7 +21,11 @@ AcbController.Get  src/Api/AcbController.cs:12-18
 
 ## trace CoreProto.GetItem
 entry: CoreProto.GetItem (proto) | nodes: 5 | external calls: 0 (listed) | ambiguous calls: 2
-legend: Lnn = call line in parent | [via] how the call was resolved | ↺ expanded above | ⟲ recursive | ? ambiguous (every candidate shown) | read a node with source__read_symbol('path:line')
+legend: Lnn = call line in parent | [via] how the call was resolved | ↺ expanded above | ⟲ recursive | ? ambiguous (every candidate shown) | {service} entered | read a node with source__read_symbol('path:line')
+
+flow:
+1. CoreProto.GetItem (proto)
+2. CoreProtoService.GetItem  [gRPC CoreProto.GetItem]
 
 CoreProto.GetItem (proto)  protos/core.proto:5-5
 └─ CoreProtoService.GetItem  src/Core/CoreProtoService.cs:5-8  [gRPC server]
@@ -27,13 +35,13 @@ CoreProto.GetItem (proto)  protos/core.proto:5-5
 
 ## trace RefreshAcbHandler.Handle
 entry: RefreshAcbHandler.Handle | nodes: 1 | external calls: 0 (listed) | ambiguous calls: 0
-legend: Lnn = call line in parent | [via] how the call was resolved | ↺ expanded above | ⟲ recursive | ? ambiguous (every candidate shown) | read a node with source__read_symbol('path:line')
+legend: Lnn = call line in parent | [via] how the call was resolved | ↺ expanded above | ⟲ recursive | ? ambiguous (every candidate shown) | {service} entered | read a node with source__read_symbol('path:line')
 
 RefreshAcbHandler.Handle  src/Handlers/RefreshAcbHandler.cs:5-5
 
 ## trace GET /health
 entry: GET /health | nodes: 1 | external calls: 1 (listed) | ambiguous calls: 0
-legend: Lnn = call line in parent | [via] how the call was resolved | ↺ expanded above | ⟲ recursive | ? ambiguous (every candidate shown) | read a node with source__read_symbol('path:line')
+legend: Lnn = call line in parent | [via] how the call was resolved | ↺ expanded above | ⟲ recursive | ? ambiguous (every candidate shown) | {service} entered | read a node with source__read_symbol('path:line')
 
 GET /health  src/Startup.cs:8-8
 └─ L8 Results.Ok  ✗ external

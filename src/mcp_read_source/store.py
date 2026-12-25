@@ -31,7 +31,7 @@ except ImportError:
     import fcntl
 
 
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 DB_SUFFIX = ".sqlite.enc"
 KEY_FILE = ".key"
 PLAINTEXT_PATTERNS = ("*.sqlite", "*.sqlite-wal", "*.sqlite-shm", "*.sqlite-journal")
@@ -74,7 +74,8 @@ CREATE INDEX IF NOT EXISTS methods_type ON methods(type_id, name);
 CREATE INDEX IF NOT EXISTS methods_file ON methods(file_id, start_line);
 CREATE TABLE IF NOT EXISTS calls(
     method_id INTEGER NOT NULL REFERENCES methods(id) ON DELETE CASCADE, line INTEGER,
-    receiver TEXT, receiver_type TEXT, name TEXT, argc INTEGER, arg0_type TEXT);
+    receiver TEXT, receiver_type TEXT, name TEXT, argc INTEGER, arg0_type TEXT,
+    kind TEXT, detail TEXT);
 CREATE INDEX IF NOT EXISTS calls_method ON calls(method_id);
 CREATE INDEX IF NOT EXISTS calls_name ON calls(name);
 CREATE TABLE IF NOT EXISTS entries(
@@ -181,6 +182,10 @@ class Context:
             "SELECT DISTINCT impl_type FROM registrations WHERE service_type=? AND impl_type IS NOT NULL", (service,),
         )
         return [row["impl_type"] for row in rows]
+
+    def is_registered(self, impl: str) -> bool:
+        """Whether a DI registration creates `impl`, so its constructor has no `new` expression to find."""
+        return bool(self._memo(("is_registered", impl), "SELECT 1 FROM registrations WHERE impl_type=? LIMIT 1", (impl,)))
 
     def members(self, type_id: int, name: str) -> list[sqlite3.Row]:
         return self._memo(
@@ -665,7 +670,8 @@ def _insert(connection: sqlite3.Connection, items: list[tuple], facts_list: list
                     method["required"], method["variadic"], method["extension"], method["override"],
                     method["signature"], method["start"], method["end"], method["http"], method["route"],
                 ))
-                rows["calls"].extend((method_id, *call) for call in method["calls"])
+                # a pack may leave out the trailing `kind` and `detail`
+                rows["calls"].extend((method_id, *call, *("call", "")[len(call) - 6:]) for call in method["calls"])
                 rows["entries"].extend((method_id, kind, detail) for kind, detail in method["entries"])
     for table, values in rows.items():
         if values:
