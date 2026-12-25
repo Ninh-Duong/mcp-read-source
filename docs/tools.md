@@ -32,7 +32,7 @@ tree. Results then carry `env` (when chosen by environment) and `remote` (`up to
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `source__check_connection` | none | `configured_projects` (aliases only), `languages` (`{alias: [pack names]}`) and, for projects that declare them, `environments` (`{alias: {default, branches}}`). Never urls or paths. No gate. |
+| `source__check_connection` | none | `configured_projects` (aliases only), `languages` (`{alias: [pack names]}`) and, for projects that declare them, `environments` (`{alias: {default, branches}}`) and `links` (`{alias: [aliases it calls]}`). Never urls or paths. No gate. |
 | `source__index` | `project`, `force?` | `branch`, `commit` (12 chars), `ai_context` (`cached (no scan)` or `rescanned`), `files_seen`, `parsed`, `unchanged_content`, `removed`, `seeded_from_other_branch`, `elapsed_ms`, `indexed` counts, `entries` per kind. `force=true` rescans even when the commit matches. |
 | `source__find_entry` | `project`, `query`, `kind?` (`http`, `grpc`, `mediatr`, `message`), `service?`, `limit?` (1–100, default 20) | `matches[]` with `service` (when the repository has project files), `id` (`path:line`), `kind`, `name` (`GET /api/x/{id}`, `Service.Rpc`, `Request -> Handler.Handle`, `message Type -> Consumer.Method`), `handler`, `path`, `line`, `end_line`, `score`; `total`. Exact and substring matches rank first; fuzzy matching (typos) only runs when nothing matches directly. |
 | `source__map` | `project`, `service?` | Plain text. Without `service`: the status line, totals, and a table with one row per service (`.csproj`): kind, directory, entry counts per kind and the services it depends on (from `ProjectReference`); entries outside every project are counted separately. The `message` column appears when there are consumers, and `messaging:` lines name the messaging packages in use; clients that address a topic by name (Kafka, RabbitMQ, Service Bus SDKs) are marked as not followed. With `service` (case, a fragment or a typo is tolerated; ambiguous or unknown names list candidates): its kind, directory, target, packages, neighbours both ways and every entry as `name → handler path:start-end`, per kind, at most 300 each. |
@@ -94,6 +94,22 @@ verdict: affects 2 entry points in 2 services | INCOMPLETE: 1 call could not be 
   of them may call it.
 - Interface and abstract methods, overrides, bodied properties, method groups (`Select(Helper.Map)`) and constructors
   count as uses. A constructor that the DI container runs is reached by every member of its type.
+
+## Linked repositories
+
+A project may declare `links`: the aliases of the projects it calls. `source__trace` then continues in them where a gRPC
+call, an HTTP call or a message leaves the repository, and `source__callers` climbs into the projects that link to the
+one asked for.
+
+- Such nodes, services and entries start with the alias: `OrdersController.Get  orders:src/Orders.cs:3-3  {orders:Orders}`.
+  To read one, call the tool with that alias as `project`. They are not part of the result's `file` evidence, because a
+  batonworks plan is bound to one project.
+- `linked:` in the header names each project that was opened, its branch and commit, or `(not readable)`; a project that
+  could not be read makes the verdict `INCOMPLETE`. A project is opened only when a call leads there.
+- A linked project is read in the same environment when it declares it, else in its own `default_env`. `branch` applies
+  only to the project that was asked for.
+- Only linked, registered projects are searched. A caller in any other repository is not seen and not reported.
+- `source__locate` lists `affected_entries` of its own project only.
 
 ## Errors
 

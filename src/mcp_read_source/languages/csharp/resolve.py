@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from mcp_read_source.languages.base import TEST_PATH_RE, Caller, Target, compose_route
+from mcp_read_source.languages.base import TEST_PATH_RE, Caller, Outgoing, Target, compose_route
 
 if TYPE_CHECKING:
     from mcp_read_source.store import Context
@@ -22,12 +23,11 @@ class Resolver:
         self.ctx = context
 
     def rpc_implementations(self, rpc: sqlite3.Row) -> list[Target]:
-        service = self.ctx.type_by_id(rpc["type_id"])["name"]
-        targets = []
-        for derived in self.ctx.derived(f"{service}Base"):
-            for method in self.ctx.methods_of(derived["id"], rpc["name"]):
-                targets.append(Target(method, "gRPC server"))
-        return _prefer_non_test(self.ctx, targets)
+        return self._servers(self.ctx.type_by_id(rpc["type_id"])["name"], rpc["name"])
+
+    def _servers(self, service: str, rpc: str) -> list[Target]:
+        return _prefer_non_test(self.ctx, [Target(method, "gRPC server") for derived in self.ctx.derived(f"{service}Base")
+                                           for method in self.ctx.methods_of(derived["id"], rpc)])
 
     # --- callers (the reverse of resolve) -------------------------------------------------------
 
@@ -118,19 +118,60 @@ class Resolver:
 
     # --- calls that leave the process ---------------------------------------------------------
 
-    def not_followed(self, method: sqlite3.Row) -> list[tuple[sqlite3.Row, str]]:
-        """HTTP calls and messages of `method` whose receiving side is not in the repository or not known."""
-        found = []
-        for call in self.ctx.calls(method["id"]):
-            if not call["detail"] or self._remote_targets(call):
-                continue
-            kind, _, rest = call["detail"].partition(" ")
-            if kind == "http" and self._is_request(method, call):
-                verb, _, path = rest.partition(" ")
-                found.append((call, f"HTTP {verb} {'(URL built at run time)' if path == '?' else path}"))
-            elif kind == "message" and call["arg0_type"] and not self.resolve(method, call):
-                found.append((call, f"message {call['arg0_type']}"))
-        return found
+    def outgoing(self, method: sqlite3.Row) -> list[Outgoing]:
+        """The requests and messages of `method` whose receiving side is not in the repository or not known."""
+        if method["kind"] == "rpc":
+            name = f"{self.ctx.type_by_id(method['type_id'])['name']}.{method['name']}"
+            return [] if self.rpc_implementations(method) else [Outgoing(method["start_line"], f"gRPC {name}", "grpc", name)]
+        return [out for call in self.ctx.calls(method["id"]) if (out := self._outgoing(method, call)) is not None]
+
+    def _outgoing(self, method: sqlite3.Row, call: sqlite3.Row) -> Outgoing | None:
+        kind, _, rest = call["detail"].partition(" ")
+        if kind == "http" and self._is_request(method, call):
+            verb, _, path = rest.partition(" ")
+            routes, exact = self._foreign_routes(method, verb, path)
+            text = "" if routes else f"HTTP {verb} {'(URL built at run time)' if path == '?' else path}"
+            return None if exact else Outgoing(call["line"], text, "http", rest)
+        if kind == "message" and call["arg0_type"] and not self.ctx.handlers_for(call["arg0_type"]):
+            # every consumer gets a message, so one that is received here may also be received elsewhere
+            text = "" if self.resolve(method, call) else f"message {call['arg0_type']}"
+            return Outgoing(call["line"], text, "message", ",".join(self._message_types(call["arg0_type"])))
+        if kind or call["kind"] != "call" or call["receiver"] in ("", "this", "base"):
+            return None
+        # a client generated from a proto that is not here (a package): a guess until a linked repository serves it
+        for name, _ in self._receiver_types(method, self.ctx.type_by_id(method["type_id"]), call):
+            if name.endswith("Client") and len(name) > len("Client") and not self.resolve(method, call):
+                return Outgoing(call["line"], "", "grpc", f"{name[:-6]}.{call['name'].removesuffix('Async')}")
+        return None
+
+    def senders(self, kind: str) -> list[tuple[sqlite3.Row, Outgoing]]:
+        key = ("senders", kind)
+        if key not in self.ctx.shared:
+            rows = [(self.ctx.method(call["method_id"]), call) for call in self.ctx.outgoing_calls(kind)]
+            self.ctx.shared[key] = [(method, out) for method, call in rows if (out := self._outgoing(method, call)) is not None]
+        return self.ctx.shared[key]
+
+    def receivers(self, kind: str, detail: str) -> list[Target]:
+        if kind == "http":
+            verb, _, path = detail.partition(" ")
+            return [Target(m, f"HTTP {detail}") for m in self._routes(verb, path)[0]] if path != "?" else []
+        if kind == "message":
+            return self._consumers(detail.split(","), detail.split(",")[0])
+        service, _, rpc = detail.partition(".")
+        return [Target(t.method, f"gRPC {detail}") for t in self._servers(service, rpc)]
+
+    def grpc_clients(self, service: str, rpc: str) -> list[Caller]:
+        """Who calls an rpc that another repository serves: its declaration here, else the calls on its client type."""
+        declared = self.ctx.proto_rpc(service, rpc)
+        if declared:
+            return [] if self._servers(service, rpc) else [Caller(m, (), f"gRPC {service}.{rpc}") for m in declared]
+        found: dict[int, tuple[sqlite3.Row, set[int]]] = {}
+        for call in self.ctx.calls_named((rpc, rpc + "Async")):
+            method = self.ctx.method(call["method_id"])
+            out = self._outgoing(method, call)
+            if out is not None and (out.kind, out.detail) == ("grpc", f"{service}.{rpc}"):
+                found.setdefault(method["id"], (method, set()))[1].add(call["line"])
+        return [Caller(method, tuple(sorted(lines)), f"gRPC {service}.{rpc}") for method, lines in found.values()]
 
     def unknown_urls(self) -> list[sqlite3.Row]:
         return [call for call in self.ctx.outgoing_calls("http") if call["detail"].endswith(" ?")
@@ -149,19 +190,40 @@ class Resolver:
         kind, _, rest = call["detail"].partition(" ")
         if kind == "http":
             verb, _, path = rest.partition(" ")
-            if path == "?" or not self._is_request(self.ctx.method(call["method_id"]), call):
+            caller = self.ctx.method(call["method_id"])
+            if not self._is_request(caller, call):
                 return []
-            return [Target(m, f"HTTP {verb} {path}") for m in self._routes(verb, path)]
-        targets, names = {}, [call["arg0_type"]] if kind == "message" and call["arg0_type"] else []
+            return [Target(m, f"HTTP {verb} {path}") for m in self._foreign_routes(caller, verb, path)[0]]
+        message = call["arg0_type"] if kind == "message" else ""
+        return self._consumers(self._message_types(message), message) if message else []
+
+    def _message_types(self, message: str) -> list[str]:
+        names = [message]
         for name in names:  # grows with the base types
-            for method in self.ctx.consumers_of(name):
-                targets.setdefault(method["id"], Target(method, f"message {call['arg0_type']}"))
             names += [b["base_simple"] for t in self.ctx.types_named(name) for b in self.ctx.bases(t["id"])
                       if b["base_simple"] not in names]
-        return _prefer_non_test(self.ctx, list(targets.values()))
+        return names
 
-    def _routes(self, verb: str, path: str) -> list[sqlite3.Row]:
-        """The entries whose route fits a request path, the closest only. Segments are compared from the end, because
+    def _consumers(self, names: list[str], message: str) -> list[Target]:
+        found = {method["id"]: method for name in names for method in self.ctx.consumers_of(name)}
+        return _prefer_non_test(self.ctx, [Target(method, f"message {message}") for method in found.values()])
+
+    def _foreign_routes(self, caller: sqlite3.Row, verb: str, path: str) -> tuple[list[sqlite3.Row], bool]:
+        """`_routes` without those of the caller's own project: a gateway often exposes the path it forwards."""
+        if path == "?":
+            return [], False
+        own = self._project(caller)
+        return self._routes(verb, path, lambda row: row["id"] != caller["id"] and (own is None or self._project(row) != own))
+
+    def _project(self, method: sqlite3.Row) -> str | None:
+        """The directory of the project file a method belongs to."""
+        path = self.ctx.file_path(method["file_id"])
+        return max((row["dir"] for row in self.ctx.services() if not row["dir"] or path.startswith(row["dir"] + "/")),
+                   key=len, default=None)
+
+    def _routes(self, verb: str, path: str,
+                allowed: Callable[[sqlite3.Row], bool] = lambda row: True) -> tuple[list[sqlite3.Row], bool]:
+        """The entries whose route fits a request path, the closest only, and whether they fit it as a whole. Segments are compared from the end, because
         the base address of the client may hold the first ones."""
         key = "http_routes"
         if key not in self.ctx.shared:
@@ -178,10 +240,10 @@ class Resolver:
             if not all(a == b or "{" in a or "{" in b for a, b in pairs):
                 continue
             score = (int(len(wanted) == len(route)), sum(a == b and "{" not in a for a, b in pairs))
-            if score[1] and score >= best:
+            if score[1] and score >= best and allowed(row):
                 found = [*found, row] if score == best else [row]
                 best = score
-        return found
+        return found, bool(best[0])
 
     # --- resolution ---------------------------------------------------------------------------
 

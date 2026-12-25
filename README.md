@@ -35,6 +35,8 @@ Version 2 adds per-project settings: the languages to scan (C#/.NET today; other
   "environments":{"prod":"release/prod","stg":"release/staging","dev":"release/dev"},"default_env":"dev"}}}
 ```
 
+Add `"links":["orders"]` to a project to let flows and impact continue in the other repositories it calls.
+
 Without `env` or `branch` a tool reads the latest commit of `default_env`; the MCP fetches that one
 branch when the remote moved (checked at most once a minute). Without any `environments` the checked-out
 working tree is read, as in version 1.

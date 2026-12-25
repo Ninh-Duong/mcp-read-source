@@ -14,7 +14,7 @@ from mcp.server.stdio import stdio_server
 from mcp.types import CallToolRequestParams, CallToolResult, ListToolsResult, PaginatedRequestParams, TextContent, Tool
 
 from mcp_read_source import baton, languages
-from mcp_read_source.graph import DEFAULT_CALLERS_DEPTH, MAX_FLOW_STEPS, Graph, GraphError, Impact
+from mcp_read_source.graph import DEFAULT_CALLERS_DEPTH, MAX_FLOW_STEPS, Graph, GraphError, Impact, Links
 from mcp_read_source.paths import MAX_FILE_BYTES, SKIP_DIRS, is_generated, is_skipped_path
 from mcp_read_source.remotesync import FETCH_MODES, BranchRef, RemoteConfig, valid_branch
 from mcp_read_source.sources import GitTree
@@ -38,7 +38,7 @@ SEARCH_MODES = ("auto", "symbol", "text")
 ENTRY_KINDS = ("http", "grpc", "mediatr", "message")
 MESSAGING_RE = re.compile(r"MassTransit|NServiceBus|Rebus|Wolverine|DotNetCore\.CAP|Kafka|RabbitMQ|ServiceBus|EventHubs|SQS|NATS", re.I)
 TYPED_MESSAGING_RE = re.compile(r"MassTransit|NServiceBus|Rebus|Wolverine|DotNetCore\.CAP", re.I)
-PROJECT_KEYS = {"path", "languages", "url", "environments", "default_env", "fetch"}
+PROJECT_KEYS = {"path", "languages", "url", "environments", "default_env", "fetch", "links"}
 FETCH_KEYS = {"mode", "min_interval_seconds", "timeout_seconds"}
 ENV_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
@@ -53,6 +53,7 @@ class SourceReader:
         self.projects: dict[str, Path] = {}
         self.remotes: dict[str, RemoteConfig] = {}
         self.packs: dict[str, tuple[languages.LanguagePack, ...]] = {}
+        self.links: dict[str, tuple[str, ...]] = {}
         for alias, spec in projects.items():
             if not isinstance(alias, str) or not ALIAS_RE.fullmatch(alias):
                 raise SourceReadError("Invalid project alias in source configuration")
@@ -62,12 +63,14 @@ class SourceReader:
             except languages.UnknownLanguage as exc:
                 raise SourceReadError(str(exc)) from None
             remote = _remote_config(spec if isinstance(spec, dict) else {})
+            links = _links(spec if isinstance(spec, dict) else {})
             root = Path(path).expanduser().resolve()
             if not root.is_dir():
                 continue
             self.projects[alias] = root
             self.packs[alias] = packs
             self.remotes[alias] = remote
+            self.links[alias] = links
         self.store = ContextStore(Path(context_dir) if context_dir is not None else CONTEXT_DIR)
 
     def check_connection(self) -> dict[str, Any]:
@@ -77,7 +80,8 @@ class SourceReader:
         }
         environments = {alias: {"default": self.remotes[alias].default_env, "branches": self.remotes[alias].environments}
                         for alias in sorted(self.projects) if self.remotes[alias].environments}
-        return {**result, "environments": environments} if environments else result
+        links = {alias: list(self.links[alias]) for alias in sorted(self.projects) if self.links[alias]}
+        return {**result, **({"environments": environments} if environments else {}), **({"links": links} if links else {})}
 
     def index(self, project: str, *, force: bool = False, env: str | None = None, branch: str | None = None) -> dict[str, Any]:
         if not isinstance(force, bool):
@@ -117,14 +121,14 @@ class SourceReader:
         if not isinstance(include_external, bool):
             raise SourceReadError("include_external must be a boolean")
         context = self._context(project, env=env, branch=branch)
-        graph = Graph(context)
+        graph = Graph(context, self._linked(project, env, branch))
         symbol = graph.locate(entry)
         if "_method" not in symbol:
             raise SourceReadError("entry must resolve to a method, not a type")
         lines, stats = graph.trace(symbol["_method"], max_depth=max_depth, include_external=include_external)
         external = "listed" if include_external else "hidden"
         return "\n".join([
-            self._status_line(context),
+            self._status_line(context), *self._linked_line(graph.links),
             f"entry: {symbol['symbol']} | nodes: {stats['nodes']} | external calls: {stats['external_calls']} "
             f"({external}) | ambiguous calls: {stats['ambiguous_calls']}"
             + (" | TRUNCATED" if stats["truncated"] else ""),
@@ -182,17 +186,18 @@ class SourceReader:
         if max_depth is not None:
             _check_int("max_depth", max_depth)
         context = self._context(project, env=env, branch=branch)
-        graph = Graph(context)
+        graph = Graph(context, self._linked(project, env, branch))
         found = graph.locate(symbol)
         methods = graph.methods_of_symbol(found)
         if not methods:
             raise SourceReadError("The type has no methods or properties with code; use source__search for its uses")
         lines, stats = graph.trace(*methods, max_depth=max_depth or DEFAULT_CALLERS_DEPTH, reverse=True)
+        impact = graph.impact(methods)
         return "\n".join([
-            self._status_line(context),
+            self._status_line(context), *self._linked_line(graph.links),
             f"symbol: {found['symbol']} | nodes: {stats['nodes']} | ambiguous calls: {stats['ambiguous_calls']}"
             + (" | TRUNCATED" if stats["truncated"] else ""),
-            *_impact_lines(graph.impact(methods)),
+            *_impact_lines(impact),
             "legend: Lnn = call line in the caller | [via] how the call was resolved | ← entry point | ↺ shown above | "
             "⟲ recursive | {service} entered | read a node with source__read_symbol('path:line')",
             "",
@@ -361,6 +366,28 @@ class SourceReader:
         target = self._target(project, env, branch)
         return self.store.ensure(project, root, packs=self.packs[project], target=target, force=force)
 
+    def _linked(self, project: str, env: str | None, branch: str | None) -> Links:
+        """The linked projects of a query. Each goes through the gate like any other, but only when a call leads there."""
+        def open_context(alias: str) -> Context | None:
+            try:
+                return self._context(alias, env=self._linked_env(project, alias, env, branch))
+            except (SourceReadError, ContextError):
+                return None
+        return Links(self.links, open_context)
+
+    def _linked_env(self, project: str, alias: str, env: str | None, branch: str | None) -> str | None:
+        """The same environment when the linked project declares it, else None (its own default). A `branch` names a
+        branch of the asked project only."""
+        name = env or (None if branch else self.remotes[project].default_env)
+        return name if alias in self.remotes and name in self.remotes[alias].environments else None
+
+    def _linked_line(self, links: Links) -> list[str]:
+        opened = [self._header(context) for context in links.opened]
+        items = [f"{h['project']} ({h['branch']} {h['commit'] or 'no commit'}" + "".join(
+            f", {key}: {h[key]}" for key in ("env", "remote") if key in h) + ")" for h in opened]
+        items += [f"{alias} (not readable)" for alias in links.unreadable]
+        return [f"linked: {', '.join(items)}"] if items else []
+
     def _target(self, project: str, env: str | None, branch: str | None) -> BranchRef | None:
         """The remote branch to read: `branch`, else the branch of `env`, else of `default_env`, else the working tree."""
         config = self.remotes[project]
@@ -511,6 +538,7 @@ def _impact_lines(impact: Impact) -> list[str]:
         services.setdefault(service or "(no project)", []).append(name)
     gaps = [f"{_count(len(impact.unverified), 'call')} could not be resolved"] if impact.unverified else []
     gaps += [f"{_count(len(impact.unknown_urls), 'HTTP call')} with an unknown URL"] if impact.unknown_urls else []
+    gaps += [f"linked project not readable: {', '.join(impact.unreadable)}"] if impact.unreadable else []
     gaps += ["the search stopped early"] if impact.partial else []
     verdict = f"affects {_count(len(names), 'entry point')} in {_count(len(services), 'service')}" if names \
         else f"no entry point found; {_count(len(impact.roots), 'other root')} found" if impact.direct_callers \
@@ -606,6 +634,7 @@ def _project_entry(entry: Any, *, version: int) -> Path | dict[str, Any]:
         names = entry.get("languages")
         if names is None or isinstance(names, list) and all(isinstance(name, str) and name for name in names):
             _remote_config(entry)
+            _links(entry)
             return {**entry, "path": Path(entry["path"]).expanduser()}
     raise SourceReadError("Invalid source project config entry")
 
@@ -628,6 +657,14 @@ def _remote_config(spec: dict[str, Any]) -> RemoteConfig:
         raise SourceReadError("Invalid source project config entry")
     return RemoteConfig(url, dict(environments), default_env, fetch.get("mode", "auto"),
                         float(fetch.get("min_interval_seconds", 60)), float(fetch.get("timeout_seconds", 30)))
+
+
+def _links(spec: dict[str, Any]) -> tuple[str, ...]:
+    """`links`: the aliases of the projects this one calls (over HTTP, gRPC or messages)."""
+    links = spec.get("links", [])
+    if not isinstance(links, list) or not all(isinstance(alias, str) and ALIAS_RE.fullmatch(alias) for alias in links):
+        raise SourceReadError("Invalid source project config entry")
+    return tuple(dict.fromkeys(links))
 
 
 def _is_number(value: Any, low: float, high: float) -> bool:

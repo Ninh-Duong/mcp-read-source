@@ -98,6 +98,11 @@ Calls that leave the process are linked by what both sides write in the code (`_
   `IHandleMessages<T>`) is enough; any other (`IReactTo<T>`) counts only when it has one such method, that returns nothing,
   and something sends `T`. That keeps `IValidator<T>`, `IRepository<T>` and `IEntityTypeConfiguration<T>` out.
 
+A request is never matched to a route of the caller's own project, so a gateway that exposes the path it forwards does not
+seem to call itself. What stays unmatched (`Resolver.outgoing`) is looked up in the linked projects (`Resolver.receivers`),
+and the reverse for callers (`Graph.remote_callers`). `Links` opens those projects on demand, each through the gate; a node
+of the walk is a method of one `Graph`, and a graph of a linked project prefixes what it prints with its alias.
+
 Overloads are filtered by argument count. When several candidates remain, every candidate is shown
 and marked `? ambiguous`. Anything else is counted as an external call (framework, NuGet, LINQ).
 

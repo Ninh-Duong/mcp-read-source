@@ -5,6 +5,7 @@ import difflib
 import os
 import re
 import sqlite3
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from typing import Any
@@ -38,12 +39,59 @@ class Impact:
     direct_services: int = 0
     unknown_urls: list[str] = field(default_factory=list)                    # HTTP calls that may reach an HTTP entry
     unverified: list[str] = field(default_factory=list)                      # path:line of same-named calls
+    unreadable: list[str] = field(default_factory=list)                      # aliases of linked projects
     partial: bool = False
 
 
+class Links:
+    """The repositories a query may continue in, opened only when something leaves the current one. `links` says which
+    projects each project calls; without any, a query stays in its repository."""
+
+    def __init__(self, links: dict[str, tuple[str, ...]] | None = None,
+                 open_context: Callable[[str], Context | None] = lambda alias: None) -> None:
+        self._links, self._open = links or {}, open_context
+        self._graphs: dict[str, Graph | None] = {}
+
+    @property
+    def opened(self) -> list[Context]:
+        return [graph.ctx for graph in self._graphs.values() if graph is not None and graph.prefix]
+
+    @property
+    def unreadable(self) -> list[str]:
+        return [alias for alias, graph in self._graphs.items() if graph is None]
+
+    def add(self, graph: Graph) -> None:
+        self._graphs[graph.ctx.alias] = graph
+
+    def below(self, graph: Graph) -> list[Graph]:
+        return self._get(self._links.get(graph.ctx.alias, ()))
+
+    def is_linked(self, graph: Graph) -> bool:
+        """Whether `above` has anything to open."""
+        return any(graph.ctx.alias in targets for targets in self._links.values())
+
+    def above(self, graph: Graph) -> list[Graph]:
+        return self._get(alias for alias, targets in self._links.items() if graph.ctx.alias in targets)
+
+    def _get(self, aliases: Iterable[str]) -> list[Graph]:
+        found = []
+        for alias in aliases:
+            if alias not in self._graphs:
+                context = self._open(alias)
+                self._graphs[alias] = None if context is None else Graph(context, self, f"{alias}:")
+            if self._graphs[alias] is not None:
+                found.append(self._graphs[alias])
+        return found
+
+
 class Graph:
-    def __init__(self, context: Context) -> None:
+    def __init__(self, context: Context, links: Links | None = None, prefix: str = "") -> None:
+        """`prefix` marks what comes from a linked repository (`orders:`); the repository that was asked for has none."""
         self.ctx = context
+        self.prefix = prefix
+        self.links = links or Links()
+        if not prefix:
+            self.links.add(self)
 
     def _resolver(self, method: sqlite3.Row) -> Resolver:
         """The resolver of the language pack that owns the method's file."""
@@ -274,7 +322,7 @@ class Graph:
         return f"{type_row['name']}.{method['name']}{suffix}"
 
     def location(self, method: sqlite3.Row) -> str:
-        return f"{self.ctx.file_path(method['file_id'])}:{method['start_line']}-{method['end_line']}"
+        return f"{self.prefix}{self.ctx.file_path(method['file_id'])}:{method['start_line']}-{method['end_line']}"
 
     def trace(self, *method_ids: int, max_depth: int | None = None, include_external: bool = False,
               reverse: bool = False) -> tuple[list[str], dict[str, Any]]:
@@ -283,22 +331,22 @@ class Graph:
         lines: list[str] = []
         stats: dict[str, Any] = {"nodes": 0, "external_calls": 0, "ambiguous_calls": 0, "truncated": False, "flow": [],
                                  "not_followed": []}
-        expanded: set[int] = set()
+        expanded: set[tuple[Graph, int]] = set()
         limit = MAX_TRACE_DEPTH if max_depth is None else min(max_depth, MAX_TRACE_DEPTH)
         for method_id in method_ids:
             root = self.ctx.method(method_id)
-            service = self.service_of(self.ctx.file_path(root["file_id"]))
+            service = self.place(root)
             stats["nodes"] += 1
             stats["flow"].append((service, self.label(root), ""))
             text = f"{self.label(root)}  {self.location(root)}{self._entry_tag(root, reverse)}"
-            if root["id"] in expanded:
+            if (self, root["id"]) in expanded:
                 lines.append(f"{text}  ↺ see above")
                 continue
             lines.append(text)
-            self._walk(root, "", 0, {root["id"]}, expanded, lines, stats, limit, include_external, reverse, service, "")
+            self._walk(root, "", 0, {(self, root["id"])}, expanded, lines, stats, limit, include_external, reverse, service, "")
         return lines, stats
 
-    def _step(self, stats: dict, parent: sqlite3.Row, target: Target, call_lines: str, service: str | None,
+    def _step(self, stats: dict, parent: sqlite3.Row, target: Target, graph: Graph, call_lines: str, service: str | None,
               called_at: str) -> tuple[str | None, str]:
         """The service of a node and where it was called from; records a flow step when the service changes. An rpc
         declaration is not a place code runs in, so it keeps the service and the call site of its caller."""
@@ -306,33 +354,36 @@ class Graph:
         at = called_at if parent["kind"] == "rpc" else f"{self.label(parent)} {call_lines}".rstrip()
         if child["kind"] == "rpc":
             return service, at
-        entered = self.service_of(self.ctx.file_path(child["file_id"]))
+        entered = graph.place(child)
         if entered != service or parent["kind"] == "rpc":
             how = f"gRPC {self.label(parent).removesuffix(' (proto)')}" if parent["kind"] == "rpc" else \
-                target.via if target.via.startswith(("MediatR", "HTTP", "message")) else ""
-            step = (entered, self.label(child), f"[{', '.join(filter(None, (how, at and f'called at {at}')))}]")
+                target.via if target.via.startswith(("MediatR", "HTTP", "message", "gRPC")) else ""
+            step = (entered, graph.label(child), f"[{', '.join(filter(None, (how, at and f'called at {at}')))}]")
             if step not in stats["flow"]:
                 stats["flow"].append(step)
         return entered, at
 
-    def _walk(self, method: sqlite3.Row, prefix: str, depth: int, stack: set[int], expanded: set[int],
+    def _walk(self, method: sqlite3.Row, prefix: str, depth: int, stack: set[tuple[Graph, int]],
+              expanded: set[tuple[Graph, int]],
               lines: list[str], stats: dict, limit: int, include_external: bool, reverse: bool,
               service: str | None, called_at: str) -> None:
-        expanded.add(method["id"])
+        expanded.add((self, method["id"]))
         children, externals = self.callers_of(method) if reverse else self.children(method)
         stats["external_calls"] += len(externals)
-        if not reverse:
-            stats["not_followed"] += [f"{text} at {self.label(method)} L{call['line']}"
-                                      for call, text in self._resolver(method).not_followed(method)]
-        rows: list[tuple[str, Target | None, bool]] = []
-        for call_lines, target, ambiguous in children:
-            rows.append((call_lines, target, ambiguous))
-            stats["ambiguous_calls"] += int(ambiguous)
+        rows: list[tuple[str, Target | None, bool, Graph]] = [(*child, self) for child in children]
+        if reverse:
+            rows += [(call_lines, target, False, graph) for call_lines, target, graph in self.remote_callers(method)]
+        else:
+            remote, lost = self.remote_children(method)
+            rows += remote
+            stats["not_followed"] += lost
+        stats["ambiguous_calls"] += sum(ambiguous for _, _, ambiguous, _ in rows)
+        first_external = len(rows)
         if include_external:
-            rows.extend((f"L{call['line']}", None, False) for call in externals)
+            rows.extend((f"L{call['line']}", None, False, self) for call in externals)
         elif externals:
-            rows.append(("", None, False))
-        for index, (call_lines, target, ambiguous) in enumerate(rows):
+            rows.append(("", None, False, self))
+        for index, (call_lines, target, ambiguous, graph) in enumerate(rows):
             if len(lines) >= (MAX_CALLERS_LINES if reverse else MAX_TRACE_LINES):
                 stats["truncated"] = True
                 return
@@ -341,32 +392,33 @@ class Graph:
             head = f"{call_lines} " if call_lines else ""
             if target is None:
                 if include_external and call_lines:
-                    call = externals[index - len(children)]
+                    call = externals[index - first_external]
                     receiver = f"{call['receiver']}." if call["receiver"] else ""
                     lines.append(f"{branch}{head}{receiver}{call['name']}  ✗ external")
                 else:
                     lines.append(f"{branch}(+{len(externals)} external calls)")
                 continue
             child = target.method
-            text = f"{branch}{head}{self.label(child)}  {self.location(child)}"
+            text = f"{branch}{head}{graph.label(child)}  {graph.location(child)}"
             if target.via:
                 text += f"  [{target.via}]"
             if ambiguous:
                 text += "  ? ambiguous"
-            text += self._entry_tag(child, reverse)
-            entered, at = self._step(stats, method, target, call_lines, service, called_at)
+            text += graph._entry_tag(child, reverse)
+            entered, at = self._step(stats, method, target, graph, call_lines, service, called_at)
             if entered and entered != service:
                 text += f"  {{{entered}}}"
             stats["nodes"] += 1
-            if child["id"] in stack:
+            node = (graph, child["id"])
+            if node in stack:
                 lines.append(f"{text}  ⟲ recursive")
-            elif child["id"] in expanded:
+            elif node in expanded:
                 lines.append(f"{text}  ↺ see above")
             elif depth + 1 >= limit:
                 lines.append(f"{text}  … depth limit")
             else:
                 lines.append(text)
-                self._walk(child, prefix + ("   " if last else "│  "), depth + 1, stack | {child["id"]},
+                graph._walk(child, prefix + ("   " if last else "│  "), depth + 1, stack | {node},
                            expanded, lines, stats, limit, include_external, reverse, entered, at)
 
     def callers_of(self, method: sqlite3.Row) -> tuple[list[tuple[str, Target, bool]], list[sqlite3.Row]]:
@@ -385,54 +437,113 @@ class Graph:
         return sorted({name for name, _ in impact.entries}), impact.partial
 
     def impact(self, method_ids: list[int]) -> Impact:
-        """Everything that reaches the methods through any chain of callers, breadth first so the nearest comes first."""
-        names, result = self._entry_names(), Impact()
-        queue, seen, entries, unverified = list(method_ids), set(method_ids), {}, {}
-        direct: dict[int, str | None] = {}
-        for position, current in enumerate(queue):
+        """Everything that reaches the methods through any chain of callers, breadth first so the nearest comes first.
+        A caller in a linked repository continues there, so a node is a method of one graph."""
+        result = Impact()
+        queue: list[tuple[Graph, int]] = [(self, method_id) for method_id in method_ids]
+        start, seen, entries, unverified, unknown_urls = set(queue), set(queue), {}, {}, {}
+        direct: dict[tuple[Graph, int], str | None] = {}
+        routed: dict[Graph, None] = {}  # graphs in which an HTTP route is reached
+        for node in queue:
             if len(seen) >= MAX_AFFECTED_NODES:
                 result.partial = True
                 break
-            method = self.ctx.method(current)
-            path = self.ctx.file_path(method["file_id"])
-            callers = [target.method for _, target, _ in self.callers_of(method)[0]]
-            for caller in callers:
-                caller_path = self.ctx.file_path(caller["file_id"])
-                if position < len(method_ids) and caller["id"] not in method_ids and not is_test_path(caller_path):
-                    direct[caller["id"]] = self.service_of(caller_path)
-                if caller["id"] not in seen:
-                    seen.add(caller["id"])
-                    queue.append(caller["id"])
-            if is_test_path(path):
+            graph, current = node
+            method = graph.ctx.method(current)
+            names = graph._entry_names().get(current, ())
+            callers = [(graph, target.method) for _, target, _ in graph.callers_of(method)[0]]
+            callers += [(other, target.method) for _, target, other in graph.remote_callers(method)]
+            for other, caller in callers:
+                key = (other, caller["id"])
+                if node in start and key not in start and not is_test_path(other.ctx.file_path(caller["file_id"])):
+                    direct[key] = other.place(caller)
+                if key not in seen:
+                    seen.add(key)
+                    queue.append(key)
+            if is_test_path(graph.ctx.file_path(method["file_id"])):
                 result.tests += 1
                 continue
-            for name in names.get(current, ()):
-                entries[(name, self.service_of(path))] = None
-            if current in names or method["kind"] == "rpc":
+            for name in names:
+                entries[(graph.prefix + name, graph.place(method))] = None
+            if names and method["http_method"]:
+                routed[graph] = None
+            if names or method["kind"] == "rpc":
                 continue  # called by a framework or a remote client, not by its name
-            unverified.update(dict.fromkeys(self._unverified(method)))
+            unverified.update(dict.fromkeys(graph._unverified(method)))
             if not callers:
-                result.roots.append((self.label(method), self._framework_base(method)))
-        if any(self.ctx.method(queue_id)["http_method"] for queue_id in queue if queue_id in names):
-            result.unknown_urls = self._unknown_urls(self.ctx.method(method_ids[0]))
+                result.roots.append((graph.prefix + graph.label(method), graph._framework_base(method)))
+        for graph in routed:
+            for user in [graph, *graph.links.above(graph)]:
+                unknown_urls.update(dict.fromkeys(user._unknown_urls()))
         result.entries = sorted(entries, key=lambda entry: (entry[1] or "", entry[0]))
-        result.unverified = list(unverified)
+        result.unverified, result.unknown_urls = list(unverified), list(unknown_urls)
         result.direct_callers, result.direct_services = len(direct), len(set(direct.values()))
+        result.unreadable = list(self.links.unreadable)
         return result
+
+    def _site(self, call: sqlite3.Row) -> str:
+        return f"{self.prefix}{self.ctx.file_path(self.ctx.method(call['method_id'])['file_id'])}:{call['line']}"
 
     def _unverified(self, method: sqlite3.Row) -> list[str]:
         key = ("unverified", method["id"])
         if key not in self.ctx.shared:
-            self.ctx.shared[key] = [f"{self.ctx.file_path(self.ctx.method(call['method_id'])['file_id'])}:{call['line']}"
-                                    for call in self._resolver(method).unverified(method)]
-        return self.ctx.shared[key]
+            self.ctx.shared[key] = self._resolver(method).unverified(method)
+        return [self._site(call) for call in self.ctx.shared[key]]
 
-    def _unknown_urls(self, method: sqlite3.Row) -> list[str]:
+    def _unknown_urls(self) -> list[str]:
         if "unknown_urls" not in self.ctx.shared:
-            self.ctx.shared["unknown_urls"] = [
-                f"{self.ctx.file_path(self.ctx.method(call['method_id'])['file_id'])}:{call['line']}"
-                for call in self._resolver(method).unknown_urls()]
-        return self.ctx.shared["unknown_urls"]
+            self.ctx.shared["unknown_urls"] = [call for resolver in self._resolvers() for call in resolver.unknown_urls()]
+        return [self._site(call) for call in self.ctx.shared["unknown_urls"]]
+
+    # --- linked repositories --------------------------------------------------------------------
+
+    def place(self, method: sqlite3.Row) -> str | None:
+        """The service a method runs in, with the project alias when it is in a linked repository."""
+        return f"{self.prefix}{self.service_of(self.ctx.file_path(method['file_id'])) or ''}".rstrip(":") or None
+
+    def _resolvers(self) -> list[Resolver]:
+        return [pack.resolver(self.ctx) for pack in languages.REGISTRY.values()]
+
+    def remote_children(self, method: sqlite3.Row) -> tuple[list[tuple[str, Target, bool, Graph]], list[str]]:
+        """What the outgoing calls of a method reach in the linked repositories, and the calls nothing there receives."""
+        found, lost = [], []
+        for out in self._resolver(method).outgoing(method):
+            targets = [(target, graph) for graph in self.links.below(self) for resolver in graph._resolvers()
+                       for target in resolver.receivers(out.kind, out.detail)]
+            ambiguous = len(targets) > 1 and out.kind != "message"
+            line = "" if method["kind"] == "rpc" else f"L{out.line}"
+            found += [(line, target, ambiguous, graph) for target, graph in targets]
+            if not targets and out.text:
+                lost.append(f"{out.text} at {self.prefix}{self.label(method)} L{out.line}")
+        return found, lost
+
+    def remote_callers(self, method: sqlite3.Row) -> list[tuple[str, Target, Graph]]:
+        """The methods of repositories linked to this one that call an entry point (or an rpc declaration) of it."""
+        if not self.links.is_linked(self) or method["kind"] != "rpc" and not self.ctx.entries_of(method["id"]):
+            return []
+        remote = {row["kind"].rstrip("?"): row["detail"] for row in self.ctx.entries_of(method["id"])}
+        if method["kind"] == "rpc":
+            remote = {"grpc": self.ctx.type_by_id(method["type_id"])["name"]}
+        elif remote.get("grpc") and self.ctx.proto_rpc(remote["grpc"], method["name"]):
+            del remote["grpc"]  # its declaration, the next node up, has the callers
+        if not remote.keys() & {"http", "message", "grpc"}:
+            return []
+        found = []
+        for graph in self.links.above(self):
+            for resolver in graph._resolvers():
+                for kind in remote.keys() & {"http", "message"}:
+                    found += [(f"L{out.line}", Target(sender, f"HTTP {out.detail}" if kind == "http" else out.text), graph)
+                              for sender, out in resolver.senders(kind) if method["id"] in self._received(kind, out.detail)]
+                if remote.get("grpc"):
+                    found += [(",".join(f"L{n}" for n in c.lines), Target(c.method, c.via), graph)
+                              for c in resolver.grpc_clients(remote["grpc"], method["name"])]
+        return found
+
+    def _received(self, kind: str, detail: str) -> set[int]:
+        key = ("received", kind, detail)
+        if key not in self.ctx.shared:
+            self.ctx.shared[key] = {t.method["id"] for r in self._resolvers() for t in r.receivers(kind, detail)}
+        return self.ctx.shared[key]
 
     def _framework_base(self, method: sqlite3.Row) -> str:
         """The base types that are not in the repository: what probably runs a method nothing here calls."""

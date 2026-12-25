@@ -34,6 +34,16 @@ class Frame:
 
 
 @dataclass(frozen=True)
+class Outgoing:
+    """A call that leaves the repository. `kind` and `detail` are what the receiving side is found by: `http`
+    (`VERB path`), `message` (the type and its base types, comma-joined) or `grpc` (`Service.Rpc`)."""
+    line: int
+    text: str         # for the reader; empty when it is only a guess, worth showing only if a receiver is found
+    kind: str
+    detail: str
+
+
+@dataclass(frozen=True)
 class Caller:
     """A method that reaches the queried one; `lines` are its call lines (none for an implicit edge, e.g. a gRPC server)."""
     method: sqlite3.Row
@@ -48,7 +58,13 @@ class Resolver(Protocol):
 
     def unverified(self, method: sqlite3.Row) -> list[sqlite3.Row]: ...
 
-    def not_followed(self, method: sqlite3.Row) -> list[tuple[sqlite3.Row, str]]: ...
+    def outgoing(self, method: sqlite3.Row) -> list[Outgoing]: ...
+
+    def senders(self, kind: str) -> list[tuple[sqlite3.Row, Outgoing]]: ...
+
+    def receivers(self, kind: str, detail: str) -> list[Target]: ...
+
+    def grpc_clients(self, service: str, rpc: str) -> list[Caller]: ...
 
     def unknown_urls(self) -> list[sqlite3.Row]: ...
 
@@ -70,7 +86,16 @@ class NullResolver:
     def unverified(self, method: sqlite3.Row) -> list[sqlite3.Row]:
         return []
 
-    def not_followed(self, method: sqlite3.Row) -> list[tuple[sqlite3.Row, str]]:
+    def outgoing(self, method: sqlite3.Row) -> list[Outgoing]:
+        return []
+
+    def senders(self, kind: str) -> list[tuple[sqlite3.Row, Outgoing]]:
+        return []
+
+    def receivers(self, kind: str, detail: str) -> list[Target]:
+        return []
+
+    def grpc_clients(self, service: str, rpc: str) -> list[Caller]:
         return []
 
     def unknown_urls(self) -> list[sqlite3.Row]:
