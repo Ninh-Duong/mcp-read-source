@@ -142,7 +142,8 @@ Entry points are rows of `entries`, written by the language pack when it parses 
 `<Service>Base`). The query keeps a `grpc` row only if a proto service `<Service>` declares that rpc.
 
 **Bump `indexer.PARSER_VERSION`** whenever extracted facts change, and `store.SCHEMA_VERSION` when
-tables change. Either mismatch resets the database on the next call.
+tables change. Either mismatch resets the database on the next call. An index of another schema version is dropped before the current schema is applied to it, so a new
+column or index needs no migration.
 
 ## What is indexed
 

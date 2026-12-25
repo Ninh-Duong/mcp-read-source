@@ -535,7 +535,9 @@ def _memory_database(data: bytes | None) -> sqlite3.Connection:
     if data:
         try:
             connection.deserialize(data)
-            connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            # SCHEMA below names columns that an older index lacks, so such an index is dropped before it runs.
+            if _meta(connection).get("schema_version") != SCHEMA_VERSION:
+                raise sqlite3.DatabaseError("index of another schema version")
         except sqlite3.Error:
             connection.close()
             connection = sqlite3.connect(":memory:", isolation_level=None)

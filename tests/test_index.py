@@ -222,6 +222,41 @@ class IndexTest(unittest.TestCase):
         self.assertTrue(symbol["stale"])
         self.assertIn("stale", outline.splitlines()[0])
 
+    def test_an_index_of_an_older_schema_is_rebuilt(self) -> None:
+        self.reader.index("shop")
+        path = self.context_dir / "shop-feature_x.sqlite.enc"
+        self.age_index(path)
+
+        self.assertEqual(self.reopen().index("shop")["parsed"], 8)
+        self.assertTrue(self.reader.search("shop", "AcbService")["matches"])
+
+        self.age_index(path)
+        git = self.root / ".git"
+        (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        (git / "packed-refs").write_text(f"# pack-refs\n{'e' * 40} refs/heads/main\n", encoding="utf-8")
+        seeded = self.reopen().index("shop")
+        self.assertEqual((seeded["branch"], seeded["parsed"]), ("main", 8))  # an old index seeds no other branch
+
+    def age_index(self, path: Path) -> None:
+        """Save the index as schema 3 wrote it: `calls` without the columns of schema 4."""
+        from mcp_read_source import crypto
+
+        store = self.reader.store
+        connection = store._loaded[path].connection
+        connection.execute("DROP INDEX calls_detail")
+        connection.execute("ALTER TABLE calls DROP COLUMN detail")
+        connection.execute("ALTER TABLE calls DROP COLUMN kind")
+        connection.execute("UPDATE meta SET value='3' WHERE key='schema_version'")
+        label, _ = crypto.open_sealed(store._key, path.read_bytes())
+        store._save(path, label, connection)
+
+    def reopen(self):
+        from mcp_read_source.server import SourceReader
+
+        self.reader.store.close()
+        self.reader = SourceReader({"shop": self.root}, context_dir=self.context_dir)
+        return self.reader
+
     def test_new_branch_is_seeded_from_existing_context_and_reads_packed_refs(self) -> None:
         self.reader.index("shop")
         git = self.root / ".git"
