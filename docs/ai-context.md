@@ -119,7 +119,7 @@ Consequences:
 - `Context.shared`: per database and `meta.generation`; holds the entry list. Any scan that changes
   data, by any process, writes a new generation and therefore invalidates it.
 
-## Schema (`SCHEMA_VERSION = "3"`)
+## Schema (`SCHEMA_VERSION = "4"`)
 
 All child tables cascade on delete from `files` (directly or through `types`/`methods`).
 
@@ -133,8 +133,8 @@ All child tables cascade on delete from `files` (directly or through `types`/`me
 | `type_bases` | `type_id`, `base_simple`, `base_args` | `IRequestHandler` + `GetQuery,Dto`; `CoreProtoBase` + empty |
 | `members` | `type_id`, `name`, `type_name`, `type_args` | fields, properties, constructor and primary-constructor parameters |
 | `methods` | `id`, `type_id`, `file_id`, `name`, `kind`, `params`, `required`, `variadic`, `extension`, `override`, `signature`, `start_line`, `end_line`, `http_method`, `route` | kinds: `method`, `constructor`, `property` (bodied only), `rpc`, `minimal_api` |
-| `calls` | `method_id`, `line`, `receiver`, `receiver_type`, `name`, `argc`, `arg0_type` (indexed by `method_id` and by `name`, which `source__callers` uses to find call sites) | raw, unresolved calls; `receiver_type` is filled when the receiver is a typed local or parameter; `arg0_type` is the type of the first argument when known |
-| `entries` | `method_id`, `kind`, `detail` | entry points declared by the language pack: `http`; `mediatr` (`detail` = `Request,Response` generic args of the handler base); `grpc` (`detail` = service name, a candidate until a proto service declares that rpc) |
+| `calls` | `method_id`, `line`, `receiver`, `receiver_type`, `name`, `argc`, `arg0_type`, `kind`, `detail` (indexed by `method_id` and by `name`, which `source__callers` uses to find call sites) | raw, unresolved calls; `receiver_type` is filled when the receiver is a typed local or parameter; `arg0_type` is the type of the first argument when known; `kind` is `call`, `new` (an object creation or `: base(...)`) or `ref` (a member used without a call, once per method, `argc` -1); `detail` marks a call that leaves the process: `http VERB path` (`{}` for run-time parts, `?` for an unknown URL) or `message` |
+| `entries` | `method_id`, `kind`, `detail` | entry points declared by the language pack: `http`; `mediatr` (`detail` = `Request,Response` generic args of the handler base); `grpc` (`detail` = service name, a candidate until a proto service declares that rpc); `message` (`detail` = message type) and `message?` (a candidate until something sends that type) |
 | `registrations` | `file_id`, `line`, `kind`, `service_type`, `impl_type`, `route` | `scoped`/`transient`/`singleton`/`grpc_client`/`map_get`… |
 
 Entry points are rows of `entries`, written by the language pack when it parses a file (C#: methods with

@@ -21,7 +21,9 @@ never open that file; ask the user to add aliases. Version 2 of the file also ac
 ```
 
 `url` selects which remote of the repository to fetch from (it must equal a `remote.<name>.url`). Git must be able
-to authenticate without prompting (credential helper or ssh agent). `fetch.mode` is `auto` or `off`. The git
+to authenticate without prompting (credential helper or ssh agent). `fetch.mode` is `auto` or `off`. `links` is a list of
+aliases of the projects this one calls over gRPC, HTTP or messages; flows and impact continue there
+([tools.md](tools.md#linked-repositories)). The git
 config of a registered repository is trusted like your own: a hostile `.git/config` could run commands during
 `git fetch` (for example through `core.sshCommand`), so register only repositories you trust.
 
@@ -39,14 +41,14 @@ A pack lets the tools understand another language without touching the core. The
    `{lang, line_count, usings: [namespace], registrations: [(line, kind, service_type, impl_type, route)],
    types: [{name, namespace, kind, start, end, route, bases: [(simple, args)], members: [(name, type_name,
    type_args)], methods: [{name, kind, params, required, variadic, extension, override, signature, start, end,
-   http, route, calls: [(line, receiver, receiver_type, name, argc, arg0_type)], entries: [(kind, detail)]}]}]}`.
-   Entry points are `entries` rows (`http`, `mediatr`, `grpc`); a project file may add `service`
+   http, route, calls: [(line, receiver, receiver_type, name, argc, arg0_type, kind?, detail?)], entries: [(kind, detail)]}]}]}`.
+   Entry points are `entries` rows (`http`, `mediatr`, `grpc`, `message`); a project file may add `service`
    (`(name, dir, kind, root_namespace, target, refs, packages)`, see `csharp/csproj.py`). A parser that raises is
    recorded as an unparsed file; it never stops the scan.
 3. **Pure.** No I/O, no processes, no global state besides a parser object, and the function must be picklable:
    large batches run in worker processes. Treat the bytes as untrusted data (refuse hostile XML, bound recursion).
 4. **`resolver(context)`** (optional) answers questions that need other files, at query time: `resolve(caller, call)`
-   returns the methods a call may reach, `callers(method)` the reverse, `rpc_implementations(rpc)` the server side of
+   returns the methods a call may reach, `callers(method)` the reverse, `unverified(method)` the calls that may reach it but could not be resolved, `outgoing(method)`, `senders(kind)` and `unknown_urls()` the calls that leave the repository, `receivers(kind, detail)` and `grpc_clients(service, rpc)` the other side of them, `rpc_implementations(rpc)` the server side of
    an rpc. Without one (`NullResolver`) files are still indexed, outlined, searched and read, but trace trees and
    caller lists are empty. Reuse `resolve` inside `callers` so both directions agree; SQL stays in `store.py`.
 5. **`frames(text) -> [Frame]`** (optional) turns a stack trace or log line into `Frame(symbol, path, line)` for
@@ -94,6 +96,12 @@ reference repository (a .NET monorepo, about 6,900 indexed C#/proto files, 17 MB
 | Encrypted database size | — | 17 MB |
 
 Rows dated 2026-12-07/08 were measured on the reference repository after the source-intelligence feature (7,220 files, 112 projects). The machine's load varied between runs (first build 4.0-6.7 s, new-process gate 110-230 ms, text fallback 1.3-2.2 s); compare two builds by running both back to back, as the phase reviews do.
+
+The impact analysis (parser version 4) has not been measured on the reference repository yet. On a synthetic one (2,102
+files, 30 services, a method with 8,970 direct callers, a loaded machine): parsing 3.2 ms per file (1.7 to 2.1 before),
+2.3 times as many `calls` rows and a 6.5 → 10.3 MB database (measured at parser version 3), `callers` of an ordinary method
+0.15 to 0.6 s cold and about 10 ms repeated, of the shared method 4 to 5 s cold (4.2 s before, when it stopped after 500
+methods) and about 1 s repeated.
 
 ## Conventions
 

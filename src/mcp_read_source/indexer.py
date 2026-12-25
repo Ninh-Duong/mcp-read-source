@@ -11,7 +11,7 @@ from typing import Any
 from mcp_read_source import languages
 
 
-PARSER_VERSION = "2"
+PARSER_VERSION = "4"
 
 
 def parse_file(relative: str, data: bytes) -> dict[str, Any]:

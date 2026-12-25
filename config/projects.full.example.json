@@ -7,7 +7,8 @@
       "url": "https://git.example.com/org/example-service.git",
       "environments": { "prod": "release/production", "stg": "release/staging", "dev": "develop" },
       "default_env": "dev",
-      "fetch": { "mode": "auto", "min_interval_seconds": 60, "timeout_seconds": 30 }
+      "fetch": { "mode": "auto", "min_interval_seconds": 60, "timeout_seconds": 30 },
+      "links": ["example-local"]
     },
     "example-local": {
       "path": "../../example-local"

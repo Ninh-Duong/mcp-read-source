@@ -8,7 +8,7 @@ this server over stdio.
 source__map            services (one per .csproj), entry counts, dependencies
 source__locate         stack trace / OpenTelemetry fields / File.cs:100  →  the method that raised it, with code
 source__find_entry("GET /customers")  →  source__trace(id)  →  source__read_symbol("path:line", relations=true)
-source__callers        who calls a method, and which APIs a change to it affects
+source__callers        what a change to a method or type affects: APIs, services, workers, and what could not be verified
 ```
 
 `source__trace` returns the full call tree (controller → DI service → gRPC client → proto → gRPC
@@ -34,6 +34,8 @@ Version 2 adds per-project settings: the languages to scan (C#/.NET today; other
   "path":"<LOCAL_REPOSITORY_ROOT>","url":"<REMOTE_URL>","languages":["csharp"],
   "environments":{"prod":"release/prod","stg":"release/staging","dev":"release/dev"},"default_env":"dev"}}}
 ```
+
+Add `"links":["orders"]` to a project to let flows and impact continue in the other repositories it calls.
 
 Without `env` or `branch` a tool reads the latest commit of `default_env`; the MCP fetches that one
 branch when the remote moved (checked at most once a minute). Without any `environments` the checked-out

@@ -67,7 +67,7 @@ def main() -> None:
                 trace = f"at Some.Type.Method() in /build/agent/{path}:line {line}\n   at System.Foo.Bar()"
                 timed("locate (stack trace, build path)", lambda: reader.locate("bench", trace), 5)
                 for match in reader.find_entry("bench", args.query, limit=20)["matches"]:
-                    tree = reader.trace("bench", match["id"]).split("\n\n", 1)[1].splitlines()
+                    tree = reader.trace("bench", match["id"]).rsplit("\n\n", 1)[1].splitlines()
                     if len(tree) > 1 and (callee := re.search(r"(\S+:\d+)-\d+", tree[1])):
                         timed("callers (first callee of an entry)", lambda: reader.callers("bench", callee[1]), 5)
                         break

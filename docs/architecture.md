@@ -76,9 +76,32 @@ For each raw call inside a method, in order:
 4. **Interfaces**: implementations registered in DI (`AddScoped<I, Impl>`) win; otherwise every type
    implementing the interface (generic arguments matched when possible). Test projects are only
    used when nothing else matches.
-5. **Classes**: the method in the type or its base classes; abstract methods expand to overrides.
+   With no implementation in the repository, the interface method itself is the target.
+5. **Classes**: the method in the type or its base classes, plus every override below the declared type (an abstract
+   method is replaced by them). This also covers a base class that calls its own virtual method.
 6. **Extension methods**: unresolved instance calls fall back to unique `this`-parameter methods,
    preferring namespaces visible to the caller (usings and enclosing namespaces).
+
+Object creations (`new X(...)`, `: base(...)`) resolve to constructors, and members used without a call (`x.Total`,
+`Select(Helper.Map)`) to bodied properties and methods; one that resolves to nothing is dropped, not counted as external.
+
+`callers` runs the same resolution backwards. `Graph.impact` walks it up to the entry points and also collects what it
+could not decide (`Resolver.unverified`), so that "no caller found" is never reported as "safe to change".
+
+Calls that leave the process are linked by what both sides write in the code (`_remote_targets`):
+
+- **HTTP**: the URL of `GetAsync`, `PostAsJsonAsync`, … or `new HttpRequestMessage` (a literal, an interpolated or
+  concatenated string, a local or a field of the file) without host and query, against the routes. Segments are compared
+  from the end, because the client's base address may hold the first ones; the closest routes win and ties are ambiguous.
+- **Messages**, for any library: a sending verb (`Publish`, `Send`, `Produce`, …) with a typed message, against classes
+  that implement a generic interface and take that type. An interface named like a consumer (`IConsumer<T>`,
+  `IHandleMessages<T>`) is enough; any other (`IReactTo<T>`) counts only when it has one such method, that returns nothing,
+  and something sends `T`. That keeps `IValidator<T>`, `IRepository<T>` and `IEntityTypeConfiguration<T>` out.
+
+A request is never matched to a route of the caller's own project, so a gateway that exposes the path it forwards does not
+seem to call itself. What stays unmatched (`Resolver.outgoing`) is looked up in the linked projects (`Resolver.receivers`),
+and the reverse for callers (`Graph.remote_callers`). `Links` opens those projects on demand, each through the gate; a node
+of the walk is a method of one `Graph`, and a graph of a linked project prefixes what it prints with its alias.
 
 Overloads are filtered by argument count. When several candidates remain, every candidate is shown
 and marked `? ambiguous`. Anything else is counted as an external call (framework, NuGet, LINQ).
@@ -87,5 +110,6 @@ and marked `? ambiguous`. Anything else is counted as an external call (framewor
 
 - Resolution is syntactic: no type inference for `var x = Factory()` results, no generic constraint
   solving, no reflection. Ambiguity is reported, never hidden.
+- URLs and topic names from configuration are not linked; they are reported (`not followed`, `unknown URLs`).
 - Only C# and `.proto` are indexed. Other files are still available through text search and reads.
 - Reads are capped at 200 lines per call and files larger than 1 MiB are skipped.
